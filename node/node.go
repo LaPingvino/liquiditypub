@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -84,7 +86,8 @@ type Node struct {
 	outbox map[string][]map[string]any // peer host -> envelopes
 	pushed map[string]int64            // peer host -> highest seq successfully pushed
 
-	currentUD int64 // last published standard-weight dividend
+	currentUD int64  // last published standard-weight dividend
+	lastUD    string // the nominal time (RFC 3339) of the last period RunUDDue issued; "" none yet
 
 	send    Sender
 	pushSig chan struct{} // coalescing wakeup for the push worker (nil until Start)
@@ -232,12 +235,106 @@ func (n *Node) computeUDBase() int64 {
 // paid. MUST be driven by a scheduler, never by request handling.
 func (n *Node) RunUD() (int64, error) {
 	n.mu.Lock()
+	udBase, err := n.runUDLocked(n.clock().Format(time.RFC3339))
+	if err == nil {
+		_ = n.persistLocked()
+	}
+	n.mu.Unlock()
+	return udBase, err
+}
+
+// maxCatchUp bounds the periods one RunUDDue issues (a year of hourly ones):
+// a node asleep for longer catches up over several runs.
+const maxCatchUp = 24 * 366
+
+// RunUDDue issues every period that has come due by now and not been issued,
+// each stamped with its nominal time (PROTOCOL §10: "Missed periods MUST be
+// issued retroactively on next run, stamped with their nominal period") — so
+// a scheduler may run it as seldom as it likes: the ledger is the one an
+// on-time scheduler would have written. Periods fall on whole multiples of
+// ud_period since the Unix epoch (UTC). The first run starts the clock: it
+// issues nothing and remembers the period it is in. Returns the periods
+// issued.
+func (n *Node) RunUDDue() (int, error) {
+	period, err := ParsePeriod(n.cfg.UDPeriod)
+	if err != nil {
+		return 0, err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now := n.clock().UTC()
+	due := now.Truncate(period)
+	if n.lastUD == "" {
+		n.lastUD = due.Format(time.RFC3339)
+		return 0, n.persistLocked()
+	}
+	last, err := time.Parse(time.RFC3339, n.lastUD)
+	if err != nil {
+		return 0, fmt.Errorf("last_ud %q: %w", n.lastUD, err)
+	}
+	issued := 0
+	for t := last.Add(period); !t.After(due) && issued < maxCatchUp; t = t.Add(period) {
+		if _, err := n.runUDLocked(t.Format(time.RFC3339)); err != nil {
+			_ = n.persistLocked()
+			return issued, err
+		}
+		n.lastUD = t.Format(time.RFC3339)
+		issued++
+	}
+	if issued > 0 {
+		return issued, n.persistLocked()
+	}
+	return 0, nil
+}
+
+// ParsePeriod reads an ISO-8601 duration of days, hours and minutes
+// ("P1D", "PT1H", "P1DT12H", "PT30M") — the ud_period forms nodes use.
+func ParsePeriod(s string) (time.Duration, error) {
+	rest, ok := strings.CutPrefix(s, "P")
+	if !ok || rest == "" {
+		return 0, fmt.Errorf("ud_period %q: not an ISO-8601 duration", s)
+	}
+	var d time.Duration
+	inTime := false
+	num := ""
+	for _, r := range rest {
+		switch {
+		case r >= '0' && r <= '9':
+			num += string(r)
+		case r == 'T' && !inTime && num == "":
+			inTime = true
+		default:
+			v, err := strconv.Atoi(num)
+			if err != nil {
+				return 0, fmt.Errorf("ud_period %q: %w", s, err)
+			}
+			num = ""
+			switch {
+			case r == 'D' && !inTime:
+				d += time.Duration(v) * 24 * time.Hour
+			case r == 'W' && !inTime:
+				d += time.Duration(v) * 7 * 24 * time.Hour
+			case r == 'H' && inTime:
+				d += time.Duration(v) * time.Hour
+			case r == 'M' && inTime:
+				d += time.Duration(v) * time.Minute
+			default:
+				return 0, fmt.Errorf("ud_period %q: only weeks, days, hours and minutes", s)
+			}
+		}
+	}
+	if num != "" || d <= 0 {
+		return 0, fmt.Errorf("ud_period %q: not an ISO-8601 duration", s)
+	}
+	return d, nil
+}
+
+// runUDLocked issues one period stamped now. Caller holds n.mu and persists.
+func (n *Node) runUDLocked(now string) (int64, error) {
 	udBase := n.computeUDBase()
 	if udBase <= 0 {
-		n.mu.Unlock()
 		return 0, nil
 	}
-	now := n.clock().Format(time.RFC3339)
 	if n.cfg.BatchUD {
 		var entries []ledger.Entry
 		var total int64
@@ -254,7 +351,6 @@ func (n *Node) RunUD() (int64, error) {
 		if total > 0 {
 			entries = append(entries, ledger.Entry{Account: ledger.AcctIssuance, Amount: -total})
 			if _, err := n.led.Append(ledger.Tx{ID: newID(), Type: ledger.TxIssuanceUD, Created: now, Entries: entries}); err != nil {
-				n.mu.Unlock()
 				return 0, err
 			}
 		}
@@ -280,18 +376,14 @@ func (n *Node) RunUD() (int64, error) {
 				{Account: ledger.AcctIssuance, Amount: -amt},
 			},
 		}); err != nil {
-			n.mu.Unlock()
 			return 0, err
 		}
 	}
 	// What leaving members chose to share out goes with this dividend.
 	if err := n.redistributeLocked(now); err != nil {
-		n.mu.Unlock()
 		return 0, err
 	}
 	n.currentUD = n.computeUDBase()
-	_ = n.persistLocked()
-	n.mu.Unlock()
 	return udBase, nil
 }
 

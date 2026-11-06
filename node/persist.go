@@ -21,6 +21,7 @@ type snapshot struct {
 	ActiveKey string                       `json:"active_key"`
 	Created   string                       `json:"created"`
 	CurrentUD int64                        `json:"current_ud"`
+	LastUD    string                       `json:"last_ud,omitempty"`
 	Members   []*Member                    `json:"members"`
 	Ledger    []ledger.Record              `json:"ledger"`
 	Contacts  []*Contact                   `json:"contacts"`
@@ -88,6 +89,7 @@ func (n *Node) snapshotLocked() snapshot {
 		ActiveKey: n.keyLocalID,
 		Created:   n.created,
 		CurrentUD: n.currentUD,
+		LastUD:    n.lastUD,
 		OutSeq:    n.outSeq,
 		Ledger:    n.led.Records(),
 		Outbox:    map[string][]json.RawMessage{},
@@ -202,6 +204,7 @@ func Restore(cfg Config, s store.Store) (*Node, error) {
 		clock:         realClock,
 		created:       snap.Created,
 		currentUD:     snap.CurrentUD,
+		lastUD:        snap.LastUD,
 		led:           led,
 		members:       map[string]*Member{},
 		contacts:      map[string]*Contact{},

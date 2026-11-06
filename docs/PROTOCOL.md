@@ -566,9 +566,13 @@ clearing positions are the minimum the trust model needs (DESIGN §6, §7).
   `conformance/vectors/ud_reference.json`.)
 - `periodic_fixed`: fixed amount per recipient per period.
 - `manual`: operator-triggered grants (`issuance.grant`).
-- Issuance MUST be driven by a scheduler (cron, CI schedule, runtime timer) — never by
-  request handling. Missed periods MUST be issued retroactively on next run, stamped
-  with their nominal period.
+- Issuance follows the period clock: a period is issued once, stamped with its nominal
+  time, whatever drives it. A node MAY drive it with a scheduler (cron, CI schedule,
+  runtime timer) or by settling every period that has come due before it handles any
+  request (a serverless node that sleeps when idle); either way, missed periods MUST be
+  issued retroactively, stamped with their nominal period, and before any later state
+  change (a payment, a member joining or leaving) — so the ledger is the one an on-time
+  scheduler would have written. Settling on request MUST NOT issue a period early.
 
 ---
 
