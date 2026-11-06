@@ -96,7 +96,23 @@ func (h *Host) Link(a, b string, seed int64) error {
 	return err
 }
 
-// RunUD issues one dividend period in every open group (the daily cron).
+// RunUDDue issues the due dividend periods in every open group.
+func (h *Host) RunUDDue() (int, error) {
+	h.mu.RLock()
+	ns := make([]*lpnode.Node, 0, len(h.nodes))
+	for _, n := range h.nodes {
+		ns = append(ns, n)
+	}
+	h.mu.RUnlock()
+	for _, n := range ns {
+		if _, err := n.RunUDDue(); err != nil {
+			return 0, fmt.Errorf("%s: %w", n.Host(), err)
+		}
+	}
+	return len(ns), nil
+}
+
+// RunUD issues one dividend period in every open group, stamped now.
 func (h *Host) RunUD() (int, error) {
 	h.mu.RLock()
 	ns := make([]*lpnode.Node, 0, len(h.nodes))

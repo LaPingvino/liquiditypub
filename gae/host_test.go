@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -217,5 +219,37 @@ func TestHostRemove(t *testing.T) {
 	}
 	if err := h.Remove("gone"); err == nil {
 		t.Fatal("removed twice")
+	}
+}
+
+// The service settles due periods before handling a request: a group's
+// clock starts at its first request, and a request three days later finds
+// the three dividends already paid (one each: P1D, a member).
+func TestSettleFirst(t *testing.T) {
+	h := NewHost("g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
+	g, err := h.Open("barreiro", "Barreiro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.AddMember("ana", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	tm := time.Date(2026, 11, 6, 10, 20, 0, 0, time.UTC)
+	g.SetClock(func() time.Time { return tm })
+	srv := settleFirst(g, h, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	hit := func() { srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil)) }
+	hit()
+	before, bal := g.Ledger().Len(), g.Balance(ledger.MemberPrefix+"ana")
+	hit()
+	if g.Ledger().Len() != before {
+		t.Fatal("a second request in the same period issued again")
+	}
+	tm = tm.Add(3 * 24 * time.Hour)
+	hit()
+	if got := g.Ledger().Len() - before; got != 3 {
+		t.Errorf("%d records after three missed days, want 3 dividends", got)
+	}
+	if g.Balance(ledger.MemberPrefix+"ana") <= bal {
+		t.Error("ana's balance didn't grow")
 	}
 }

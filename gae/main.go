@@ -114,13 +114,13 @@ func main() {
 			http.NotFound(w, r)
 			return
 		}
-		issued, err := n.RunUD()
+		issued, err := n.RunUDDue()
 		if err != nil {
 			log.Printf("ud: %v", err)
 			http.Error(w, "ud failed", http.StatusInternalServerError)
 			return
 		}
-		groups, err := h.RunUD()
+		groups, err := h.RunUDDue()
 		if err != nil {
 			log.Printf("ud: groups: %v", err)
 			http.Error(w, "ud failed", http.StatusInternalServerError)
@@ -133,13 +133,13 @@ func main() {
 				log.Printf("sweep groups: %d deleted", gone)
 			}
 		}
-		log.Printf("ud: issued %d micro-units; %d groups", issued, groups)
+		log.Printf("ud: %d periods caught up; %d groups", issued, groups)
 		w.Write([]byte("ok\n"))
 	})
 	mux.Handle("/lp/admin/", adminAPI(h, db, cfg.AdminToken))
 	mux.Handle("/lp/g/", groupReads(h))
 	mux.Handle("/", httpapi.Handler(n))
-	log.Fatal(http.ListenAndServe(addr, mux))
+	log.Fatal(http.ListenAndServe(addr, settleFirst(n, h, mux)))
 }
 
 // exitOnConflict: when another writer saved first, this process's state is
@@ -152,4 +152,22 @@ func (e exitOnConflict) Save(data []byte) error {
 		log.Fatalf("%v: exiting to reload", err)
 	}
 	return err
+}
+
+// settleFirst issues the dividend periods that have come due — for the node
+// and every group — before any request is handled, so balances are current
+// whenever someone looks and every change (a payment, a member joining or
+// leaving) lands after the periods before it, exactly as an on-time
+// scheduler would have ordered them (PROTOCOL §10, settled on request). The
+// hourly cron is gone; a daily one stays as a backstop for quiet days.
+func settleFirst(n *lpnode.Node, h *Host, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := n.RunUDDue(); err != nil {
+			log.Printf("ud: %v", err)
+		}
+		if _, err := h.RunUDDue(); err != nil {
+			log.Printf("ud: groups: %v", err)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
