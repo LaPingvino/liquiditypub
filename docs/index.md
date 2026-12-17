@@ -135,6 +135,9 @@ thin pool does to a large payment — reserves are in whole units, seeded at
   questions still open
 - [Protocol Specification v0.2-draft](PROTOCOL.md) — the normative spec:
   the contact surface only
+- [Protocol Tester](tester.html) — the conformance vectors run live in
+  your browser, plus a checker that verifies any node's identity document
+  and signed checkpoint; start there if you are building an implementation
 - [Source on GitHub](https://github.com/LaPingvino/liquiditypub) — the
   conformance suite, the Go and PHP nodes, and the hosted deployment
 
