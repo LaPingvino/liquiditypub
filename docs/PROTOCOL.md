@@ -114,7 +114,7 @@ Content-Type: application/json
   ],
   "endpoints": {
     "inbox": "/lp/inbox",
-    "outbox": "/lp/outbox/{peer-host}.json",
+    "outbox": "/lp/outbox/{peer-token}.json",
     "checkpoint": "/lp/checkpoint.json",
     "log": "/lp/log/"
   },
@@ -158,6 +158,33 @@ Notes:
 - `peers`: OPTIONAL list of contact peers the node chooses to reveal. First contact is
   always manual/out-of-band; further discovery works by crawling outward from existing
   connections through these lists.
+- **Canonical base and directory-based nodes:** `node.base` is the node's canonical
+  identity: it is what envelopes carry in `from`/`to`, what checkpoints name in
+  `node`, and what key ids are built from (`<base>/.well-known/liquiditypub#nk1`).
+  A base is an HTTPS URL with **no trailing slash**, and it MAY carry a path
+  prefix — a *directory-based* node, e.g. `https://kafumu.com/lp/g/barreiro`,
+  whose identity document lives at `<base>/.well-known/liquiditypub`. Two nodes
+  MAY share an origin; a hostname therefore does **not** identify a node.
+  Implementations MUST key contacts, peer state, ledger wallets and outboxes by
+  the full canonical base, never by hostname alone. Subdomain-per-node naming
+  is NOT required and is a poor fit for platforms that route by path (e.g. App
+  Engine, shared hosting): directory-based bases are the portable form for
+  hosted nodes. A document MAY also be retrievable from other URLs (mirrors,
+  operator mounts); retrieval location never changes canonical identity, and
+  verifiers validate documents against `node.base`, not the URL they fetched.
+- **Endpoints are path suffixes of the base:** every `endpoints` value begins
+  with `/`, and a consumer forms the endpoint URL by appending the value to
+  the canonical base: `base + endpoint`. This is deliberately **not** RFC 3986
+  reference resolution (which would drop a directory base's final segment):
+  for a root-based node `https://hilltop.example` + `/lp/checkpoint.json` is
+  the origin-rooted URL it has always been, and for a directory-based node
+  `https://kafumu.com/lp/g/barreiro` + `/lp/checkpoint.json` is that node's
+  own checkpoint. The same append rule forms every protocol URL from a base:
+  the identity document is `base + "/.well-known/liquiditypub"`, the inbox is
+  `base + "/lp/inbox"`, and a peer's outbox is
+  `base + "/lp/outbox/" + <our peer token> + ".json"`. Publishers MUST NOT
+  publish endpoint values that are absolute URLs or lack the leading `/`;
+  consumers MUST append, never origin-resolve or strip a base's path.
 
 ---
 
@@ -213,8 +240,12 @@ optimization** for low latency.
 ### 5.1 Pull (mandatory)
 
 - A node maintains, for each contact peer, an outbox document at
-  `endpoints.outbox` with `{peer-host}` substituted (e.g. `/lp/outbox/hilltop.example.json`):
-  a JSON array of envelopes addressed to that peer, ordered by `seq`.
+  `endpoints.outbox` with `{peer-token}` substituted: a JSON array of envelopes
+  addressed to that peer, ordered by `seq`. The peer token uniquely names the
+  peer's canonical base: it is the base's host, followed by `-` and each path
+  segment in order (so `https://hilltop.example` → `hilltop.example`, and
+  `https://kafumu.com/lp/g/barreiro` → `kafumu.com-lp-g-barreiro`). Tokens are
+  filenames, not identities — identity is always the full base.
 - Peers SHOULD poll each other's outboxes at an agreed cadence (see §12 profile
   guidance) and process envelopes in `seq` order.
 - **Acknowledgement & pruning:** each node's checkpoint (§8.3) publishes
@@ -579,6 +610,11 @@ clearing positions are the minimum the trust model needs (DESIGN §6, §7).
 ## 11. Member addressing and lookup
 
 - Members are `name@host`; `name` matches `[a-z0-9_]{1,32}` after lowercasing.
+  This written form assumes the host identifies the node, which holds only for
+  root-based nodes. For a directory-based node the member reference is
+  `name@` followed by the node's full canonical base without the scheme
+  (e.g. `alice@kafumu.com/lp/g/barreiro`); user interfaces SHOULD carry the
+  node context with the reference rather than asking users to type it.
 - `member.lookup {member}` → `member.result {member, found, display_name?}` (with `re`
   set). Nodes MUST NOT answer lookups except over an active contact, and SHOULD
   omit `display_name` unless node policy allows it.
@@ -600,6 +636,12 @@ clearing positions are the minimum the trust model needs (DESIGN §6, §7).
 A **clearing house** is a Profile A/B node operating one or more thin nodes under
 delegated operator keys (§3). Hosted nodes are full protocol citizens — own identity,
 own currency, own contacts — and peers need not know or care that they are hosted.
+A clearing house typically serves its hosted nodes as directory-based nodes
+under its own origin (§3) — e.g. Kafumu serves each community at
+`https://kafumu.com/lp/g/<group>` — rather than as subdomains: platform
+routing (App Engine, shared hosting) is path-based, and subdomains for many
+tenants collide on a single service. Internal transfers between co-hosted
+nodes MAY clear in-process; their canonical bases remain the directory URLs.
 Transfers between nodes hosted at the same clearing house MAY clear internally
 (identical ledger effects, no federation transport). All profiles publish the same
 identity doc, checkpoints, and (per transparency) logs; every operating node is live,
@@ -638,6 +680,15 @@ so transfer latency is uniform across profiles.
 - The `lp` field carries the protocol version. 0.x versions may break
   compatibility; nodes MUST reject envelopes with a higher major version than they
   implement.
+- **Directory-based amendment (v0.2-draft, 2026-12-17):** canonical bases may
+  carry a path prefix (§3), peer keying is by full base, endpoints resolve
+  against the base, and the outbox placeholder is `{peer-token}` (formerly
+  `{peer-host}`). Root-based nodes are unaffected: for them the token equals
+  the host and every rule reduces to the previous text. Implementations that
+  keyed peers by hostname must migrate before opening contacts with
+  directory-based nodes; a node MUST NOT open such a contact while its peer
+  keying is hostname-based, as two directory-based peers on one origin would
+  silently share a contact.
 - New message types and capabilities are additive; unknown capability strings MUST be
   ignored, unknown message types answered with `error: unknown-type`.
 
