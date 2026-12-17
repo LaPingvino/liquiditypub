@@ -52,6 +52,15 @@ Kafumu's does; if the fetch is blocked, that is itself a finding.)
 
 <div id="lp-node-results" markdown="0"><p>Not run yet.</p></div>
 
+## Kafumu communities
+
+Every Kafumu community (group) is its own LiquidityPub node with a
+directory-based base: `https://kafumu.com/lp/g/<group-id>`. Paste that
+address above — or follow the **Test this node** link on the group's card in
+Kafumu, which lands here with the address filled in and the check already
+running. The root node at `https://kafumu.com` is the host, not a community:
+communities live under `/lp/g/`.
+
 ## 3. From green vectors to a peer
 
 1. Your core passes all seven vector files.

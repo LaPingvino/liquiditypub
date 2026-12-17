@@ -297,6 +297,10 @@ async function checkNode(base) {
   let id;
   try { id = parseJSON(await (await fetch(base + "/.well-known/liquiditypub")).text()); }
   catch (e) { return ["✗ identity document could not be fetched/parsed: " + e.message]; }
+  const canonicalBase = id.node && typeof id.node.base === "string" ? id.node.base.replace(/\/+$/, "") : "";
+  if (canonicalBase && canonicalBase !== base) {
+    out.push("• fetched via " + base + " — canonical base is " + canonicalBase + " (documents are validated against the canonical base)");
+  }
   const lpField = id.lp === "0.2" ? "lp" : (id.liquiditypub === "0.2" ? "liquiditypub" : null);
   good(lpField !== null, "identity document present, protocol version 0.2 declared" +
     (lpField === "liquiditypub" ? " (in a \"liquiditypub\" field — PROTOCOL §3's example names it \"lp\"; either way, peers read it)" : ""));
@@ -309,9 +313,11 @@ async function checkNode(base) {
   good(id.issuance && typeof id.issuance.current_ud === "bigint" && id.stats && typeof id.stats.money_supply === "bigint",
     "issuance + stats publish integer UD and money supply (peers price from these)");
   let cp;
-  try { cp = parseJSON(await (await fetch(base + "/lp/checkpoint.json")).text()); }
+  const cpPath = (id.endpoints && id.endpoints.checkpoint) || "/lp/checkpoint.json";
+  try { cp = parseJSON(await (await fetch(base + cpPath)).text()); }
   catch (e) { out.push("✗ checkpoint could not be fetched/parsed: " + e.message); return out; }
-  good(cp.type === "checkpoint" && cp.node === base, "checkpoint present and names this node");
+  good(cp.type === "checkpoint" && cp.node === canonicalBase,
+    "checkpoint present and names the canonical base" + (canonicalBase ? " (" + canonicalBase + ")" : ""));
   const frag = cp.sig && cp.sig.key ? cp.sig.key.split("#")[1] : null;
   const key = keys.find(k => k.id === "#" + frag);
   if (good(!!key, "checkpoint signed by a key listed in the identity document")) {
@@ -355,13 +361,20 @@ if (typeof document !== "undefined") {
     const b = document.getElementById("lp-tester-run");
     if (b) b.addEventListener("click", runAllVectors);
     const f = document.getElementById("lp-node-check");
-    if (f) f.addEventListener("submit", async ev => {
-      ev.preventDefault();
+    const runCheck = async () => {
       const el = document.getElementById("lp-node-results");
       el.textContent = "Checking…";
       const lines = await checkNode(document.getElementById("lp-node-url").value.trim());
       el.innerHTML = "<pre>" + lines.join("\n") + "</pre>";
-    });
+    };
+    if (f) f.addEventListener("submit", async ev => { ev.preventDefault(); runCheck(); });
+    // Deep links: ?node=<base> prefills the checker and runs it — this is
+    // where a Kafumu group card's "Test this node" link lands.
+    const deep = new URLSearchParams(location.search).get("node");
+    if (deep) {
+      const input = document.getElementById("lp-node-url");
+      if (input) { input.value = deep; runCheck(); }
+    }
   });
 }
 if (typeof module !== "undefined") {
