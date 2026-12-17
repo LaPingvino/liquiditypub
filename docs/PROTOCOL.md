@@ -86,7 +86,7 @@ Content-Type: application/json
 
 ```json
 {
-  "liquiditypub": "0.2",
+  "lp": "0.2",
   "node": {
     "name": "Riverside",
     "description": "A local libre currency for the Riverside neighborhood",
@@ -635,7 +635,7 @@ so transfer latency is uniform across profiles.
 
 ## 14. Versioning and capabilities
 
-- `lp` / `liquiditypub` fields carry the protocol version. 0.x versions may break
+- The `lp` field carries the protocol version. 0.x versions may break
   compatibility; nodes MUST reject envelopes with a higher major version than they
   implement.
 - New message types and capabilities are additive; unknown capability strings MUST be

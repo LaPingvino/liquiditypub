@@ -101,7 +101,7 @@ func (n *Node) IdentityDoc() map[string]any {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return map[string]any{
-		"liquiditypub": "0.2",
+		"lp": "0.2",
 		"node": map[string]any{
 			"name":        n.cfg.Name,
 			"description": n.cfg.Description,

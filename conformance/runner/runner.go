@@ -19,7 +19,12 @@ type Result struct {
 }
 
 type IdentityDoc struct {
-	Version string `json:"liquiditypub"`
+	Version string `json:"lp"`
+	// LegacyVersion is the pre-fix identity field name ("liquiditypub")
+	// that early Go nodes published instead of "lp" (§3). It is accepted
+	// as a fallback during the transition, until deployed nodes have
+	// been redeployed with the "lp" field.
+	LegacyVersion string `json:"liquiditypub"`
 	Node    struct {
 		Name string `json:"name"`
 		Base string `json:"base"`
@@ -37,6 +42,16 @@ type IdentityDoc struct {
 	Endpoints    map[string]string `json:"endpoints"`
 	Capabilities []string          `json:"capabilities"`
 	Transparency string            `json:"transparency"`
+}
+
+// EffectiveVersion returns the protocol version the identity document
+// declares: the "lp" field when present, otherwise the legacy
+// "liquiditypub" field.
+func (id *IdentityDoc) EffectiveVersion() string {
+	if id.Version != "" {
+		return id.Version
+	}
+	return id.LegacyVersion
 }
 
 type Checkpoint struct {
@@ -78,7 +93,7 @@ func CheckNode(base string) ([]Result, *IdentityDoc, *Checkpoint) {
 	if err != nil {
 		return results, nil, nil
 	}
-	add("identity: version 0.2", id.Version == "0.2", id.Version)
+	add("identity: version 0.2", id.EffectiveVersion() == "0.2", id.EffectiveVersion())
 	add("identity: node name + base", id.Node.Name != "" && id.Node.Base != "", "")
 	add("identity: currency micro_units = 1000000", id.Currency.MicroUnits == 1_000_000, "")
 	add("identity: at least one ed25519 key", hasEd25519(id), "")
