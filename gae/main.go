@@ -137,8 +137,8 @@ func main() {
 		w.Write([]byte("ok\n"))
 	})
 	mux.Handle("/lp/admin/", adminAPI(h, db, cfg.AdminToken))
-	mux.Handle("/lp/g/", groupReads(h))
-	mux.Handle("/", httpapi.Handler(n))
+	mux.Handle("/lp/g/", corsPublic(groupReads(h)))
+	mux.Handle("/", corsPublic(httpapi.Handler(n)))
 	log.Fatal(http.ListenAndServe(addr, settleFirst(n, h, mux)))
 }
 
@@ -152,6 +152,20 @@ func (e exitOnConflict) Save(data []byte) error {
 		log.Fatalf("%v: exiting to reload", err)
 	}
 	return err
+}
+
+// corsPublic lets any web page read the node's public, signed documents
+// (identity, checkpoint, log, outboxes) — they are public in every
+// transparency mode (PROTOCOL §9.3), and the GitHub Pages site's live panel
+// reads them from lapingvino.github.io. GET only; writes still go through
+// the signed-envelope inbox, never CORS. The admin API is never wrapped.
+func corsPublic(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // settleFirst issues the dividend periods that have come due — for the node
