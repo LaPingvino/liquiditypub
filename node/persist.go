@@ -208,7 +208,7 @@ func Restore(cfg Config, s store.Store) (*Node, error) {
 		led:           led,
 		members:       map[string]*Member{},
 		contacts:      map[string]*Contact{},
-		contactByHost: map[string]*Contact{},
+		contactByBase: map[string]*Contact{},
 		transfers:     map[string]*Transfer{},
 		outSeq:        map[string]int64{},
 		inState:       map[string]*channelInbound{},
@@ -233,13 +233,40 @@ func Restore(cfg Config, s store.Store) (*Node, error) {
 		if int64(len(c.Roots)) <= c.OpSeq {
 			c.recordRoot()
 		}
+		// Migration: snapshots from the host-keyed era may carry a PeerHost
+		// with no usable PeerBase; a host-only peer was root-based, so its
+		// canonical base is https://<host> (its wallet/outbox names are
+		// unchanged: for root peers the §5.1 token IS the host).
+		if c.PeerBase == "" && c.PeerHost != "" {
+			c.PeerBase = "https://" + c.PeerHost
+		}
+		c.PeerBase = normBase(c.PeerBase)
 		n.contacts[c.ID] = c
-		n.contactByHost[c.PeerHost] = c
+		n.contactByBase[c.PeerBase] = c
+	}
+	// Migration: channel state persisted under a bare host (root peers only —
+	// directory-based peers did not exist in that era) is re-keyed to the
+	// contact's full base. Outbox/pushed keys are already §5.1 tokens, which
+	// equal the host for root peers, so they carry over untouched.
+	for _, c := range snap.Contacts {
+		if c.PeerHost == "" || c.PeerHost == c.PeerBase {
+			continue
+		}
+		if v, ok := n.outSeq[c.PeerHost]; ok {
+			n.outSeq[c.PeerBase] = v
+			delete(n.outSeq, c.PeerHost)
+		}
 	}
 	for _, t := range snap.Transfers {
 		n.transfers[t.ID] = t
 	}
-	for host, in := range snap.Inbound {
+	for key, in := range snap.Inbound {
+		// Host-era keys are re-keyed to the contact's full base (see above).
+		for _, c := range snap.Contacts {
+			if c.PeerHost == key && c.PeerBase != "" {
+				key = c.PeerBase
+			}
+		}
 		ci := &channelInbound{seenIDs: map[string]bool{}, replies: map[string]map[string]any{}, lastSeq: in.LastSeq}
 		for _, id := range in.SeenIDs {
 			ci.seenIDs[id] = true
@@ -251,7 +278,7 @@ func Restore(cfg Config, s store.Store) (*Node, error) {
 				}
 			}
 		}
-		n.inState[host] = ci
+		n.inState[key] = ci
 	}
 	for host, raws := range snap.Outbox {
 		for _, raw := range raws {

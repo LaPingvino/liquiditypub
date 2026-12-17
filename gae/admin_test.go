@@ -14,7 +14,7 @@ import (
 // The admin API as Kafumu calls it: token required; start two groups, add
 // members, dividend, pay inside, link, pay across; public reads per group.
 func TestAdminAPI(t *testing.T) {
-	h := NewHost("g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
+	h := NewHost("https://kafumu.test", "g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
 	mux := http.NewServeMux()
 	mux.Handle("/lp/admin/", adminAPI(h, nil, "tok"))
 	mux.Handle("/lp/g/", groupReads(h))

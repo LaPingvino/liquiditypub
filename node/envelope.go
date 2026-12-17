@@ -22,15 +22,14 @@ func newID() string {
 // buildSigned constructs a signed envelope addressed to toBase, allocating the
 // next per-channel seq. MUST be called with n.mu held.
 func (n *Node) buildSigned(typ, toBase, re string, payload map[string]any) map[string]any {
-	toHost := host(toBase)
-	n.outSeq[toHost]++
+	n.outSeq[toBase]++
 	env := map[string]any{
 		"lp":      "0.2",
 		"id":      newID(),
 		"type":    typ,
 		"from":    n.cfg.Base,
 		"to":      toBase,
-		"seq":     n.outSeq[toHost],
+		"seq":     n.outSeq[toBase],
 		"created": n.clock().Format(time.RFC3339),
 		"payload": payload,
 	}
@@ -51,7 +50,7 @@ func (n *Node) buildSigned(typ, toBase, re string, payload map[string]any) map[s
 		"value": base64.RawURLEncoding.EncodeToString(sig),
 	}
 	// Record it in the peer's outbox for the pull binding (§5.1).
-	n.outbox[toHost] = append(n.outbox[toHost], env)
+	n.outbox[peerToken(toBase)] = append(n.outbox[peerToken(toBase)], env)
 	return env
 }
 

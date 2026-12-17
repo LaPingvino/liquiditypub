@@ -50,10 +50,10 @@ trait FederationTrait
         return $null;
     }
 
-    private static function &contactByHost(array &$snap, string $host)
+    private static function &contactByBase(array &$snap, string $base)
     {
         foreach ($snap['contacts'] as $i => &$c) {
-            if (($c['PeerHost'] ?? '') === $host) {
+            if (($c['PeerBase'] ?? '') === $base) {
                 return $c;
             }
         }
@@ -105,9 +105,8 @@ trait FederationTrait
 
     private function buildSigned(array &$snap, string $type, string $toBase, string $re, array $payload): array
     {
-        $toHost = self::hostOf($toBase);
-        $seq = ((int) (($snap['out_seq'][$toHost] ?? 0))) + 1;
-        $snap['out_seq'][$toHost] = $seq;
+        $seq = ((int) (($snap['out_seq'][$toBase] ?? 0))) + 1;
+        $snap['out_seq'][$toBase] = $seq;
         $env = [
             'lp'      => '0.2',
             'id'      => self::uuid4(),
@@ -129,7 +128,7 @@ trait FederationTrait
         }
         $env['sig'] = ['key' => $keyId, 'alg' => 'ed25519', 'value' => $value];
         // Record in the peer's outbox for the pull binding (§5.1).
-        $snap['outbox'][$toHost][] = $env;
+        $snap['outbox'][self::peerTokenOf($toBase)][] = $env;
         return $env;
     }
 
@@ -171,8 +170,8 @@ trait FederationTrait
             }
         }
         if ($verdict === 'duplicate') {
-            $fromHost = self::hostOf((string) ($env['from'] ?? ''));
-            $reply = $snapForCheck['inbound'][$fromHost]['replies'][(string) $env['id']] ?? null;
+            $fromBase = (string) ($env['from'] ?? '');
+            $reply = $snapForCheck['inbound'][$fromBase]['replies'][(string) $env['id']] ?? null;
             return ['verdict' => 'duplicate', 'reply' => $reply];
         }
         if ($verdict !== 'ok') {
@@ -180,14 +179,14 @@ trait FederationTrait
         }
         $reply = $this->store->transact(function (array &$snap) use ($env): ?array {
             $reply = $this->route($snap, $env);
-            $fromHost = self::hostOf((string) $env['from']);
-            $snap['inbound'][$fromHost]['seen_ids'][] = (string) $env['id'];
+            $fromBase = (string) $env['from'];
+            $snap['inbound'][$fromBase]['seen_ids'][] = (string) $env['id'];
             $seq = (int) ($env['seq'] ?? 0);
-            if ($seq > (int) ($snap['inbound'][$fromHost]['last_seq'] ?? 0)) {
-                $snap['inbound'][$fromHost]['last_seq'] = $seq;
+            if ($seq > (int) ($snap['inbound'][$fromBase]['last_seq'] ?? 0)) {
+                $snap['inbound'][$fromBase]['last_seq'] = $seq;
             }
             if ($reply !== null) {
-                $snap['inbound'][$fromHost]['replies'][(string) $env['id']] = $reply;
+                $snap['inbound'][$fromBase]['replies'][(string) $env['id']] = $reply;
             }
             return $reply;
         });
@@ -243,15 +242,14 @@ trait FederationTrait
             throw new \InvalidArgumentException('seed must be positive');
         }
         return $this->store->transact(function (array &$snap) use ($peerBase, $mySeed, $note): array {
-            $host = self::hostOf($peerBase);
-            $existing = &self::contactByHost($snap, $host);
+            $existing = &self::contactByBase($snap, $peerBase);
             if ($existing !== null) {
-                throw new \RuntimeException("contact with $host already exists");
+                throw new \RuntimeException("contact with $peerBase already exists");
             }
             unset($existing);
             $id = self::uuid4();
             $snap['contacts'][] = [
-                'ID' => $id, 'PeerBase' => $peerBase, 'PeerHost' => $host,
+                'ID' => $id, 'PeerBase' => $peerBase, 'PeerHost' => self::peerTokenOf($peerBase),
                 'IAmProposer' => true, 'Active' => false, 'Closed' => false,
                 'ProposerSeed' => $mySeed, 'ResponderSeed' => 0,
                 'MyReserveOfPeer' => 0, 'PeerReserveOfMe' => 0, 'OpSeq' => 0, 'Roots' => [],
@@ -270,18 +268,17 @@ trait FederationTrait
         }
         $id = (string) ($p['contact_id'] ?? '');
         $fromBase = (string) $env['from'];
-        $host = self::hostOf($fromBase);
         $proposerSeed = (int) ($p['my_seed'] ?? 0);
         if ($proposerSeed <= 0) {
             return $this->errorReply($snap, $env, 'malformed', 'invalid my_seed');
         }
-        $dup = &self::contactByHost($snap, $host);
+        $dup = &self::contactByBase($snap, $fromBase);
         if ($dup !== null) {
-            return $this->errorReply($snap, $env, 'duplicate-contact', "already have a contact with $host");
+            return $this->errorReply($snap, $env, 'duplicate-contact', "already have a contact with $fromBase");
         }
         unset($dup);
         $c = [
-            'ID' => $id, 'PeerBase' => $fromBase, 'PeerHost' => $host,
+            'ID' => $id, 'PeerBase' => $fromBase, 'PeerHost' => self::peerTokenOf($fromBase),
             'IAmProposer' => false, 'Active' => true, 'Closed' => false,
             'ProposerSeed' => $proposerSeed, 'ResponderSeed' => $responderSeed,
             'MyReserveOfPeer' => $responderSeed, 'PeerReserveOfMe' => $proposerSeed,
@@ -290,7 +287,7 @@ trait FederationTrait
         self::applySeed($c);
         // Our seed leg: node:<peer> += responderSeed, from issuance (§6.1).
         self::ledgerLegs($snap, 'contact.seed', '', [
-            ['account' => ACCT_NODE_PREFIX . $host, 'amount' => $responderSeed],
+            ['account' => ACCT_NODE_PREFIX . self::peerTokenOf($fromBase), 'amount' => $responderSeed],
             ['account' => ACCT_ISSUANCE, 'amount' => -$responderSeed],
         ]);
         $snap['contacts'][] = $c;
@@ -306,7 +303,7 @@ trait FederationTrait
         if ($c === null || empty($c['IAmProposer'])) {
             return $this->errorReply($snap, $env, 'unknown-contact', 'no matching pending contact');
         }
-        if ($c['PeerHost'] !== self::hostOf((string) $env['from'])) {
+        if ($c['PeerBase'] !== (string) $env['from']) {
             return $this->errorReply($snap, $env, 'wrong-sender', 'contact does not belong to sender');
         }
         if (!empty($c['Active'])) {
@@ -336,10 +333,9 @@ trait FederationTrait
             throw new \InvalidArgumentException('src_amount must be positive');
         }
         return $this->store->transact(function (array &$snap) use ($peerBase, $fromMember, $toMember, $src, $note): array {
-            $host = self::hostOf($peerBase);
-            $c = &self::contactByHost($snap, $host);
+            $c = &self::contactByBase($snap, $peerBase);
             if ($c === null || empty($c['Active']) || !empty($c['Closed'])) {
-                throw new \RuntimeException("no active contact with $host");
+                throw new \RuntimeException("no active contact with $peerBase");
             }
             if (!empty($c['Busy'])) {
                 throw new \RuntimeException('contact busy (§6.3)');
@@ -382,8 +378,7 @@ trait FederationTrait
     {
         $p = (array) ($env['payload'] ?? []);
         $tid = (string) ($p['transfer_id'] ?? '');
-        $host = self::hostOf((string) $env['from']);
-        $c = &self::contactByHost($snap, $host);
+        $c = &self::contactByBase($snap, (string) $env['from']);
         if ($c === null || empty($c['Active']) || !empty($c['Closed'])) {
             return $this->rejectTransfer($snap, $env, $tid, 'unknown-contact', 'no active contact');
         }
@@ -434,7 +429,7 @@ trait FederationTrait
             return $this->errorReply($snap, $env, 'unknown-transfer', 'no matching outgoing transfer');
         }
         $c = &self::contactById($snap, (string) $t['ContactID']);
-        if ($c === null || $c['PeerHost'] !== self::hostOf((string) $env['from'])) {
+        if ($c === null || $c['PeerBase'] !== (string) $env['from']) {
             return $this->errorReply($snap, $env, 'wrong-sender', 'transfer does not belong to sender');
         }
         if ($t['State'] === 'COMMITTED' || $t['State'] === 'SETTLED') {
@@ -472,7 +467,7 @@ trait FederationTrait
             return $this->errorReply($snap, $env, 'unknown-transfer', 'no matching incoming transfer');
         }
         $c = &self::contactById($snap, (string) $t['ContactID']);
-        if ($c === null || $c['PeerHost'] !== self::hostOf((string) $env['from'])) {
+        if ($c === null || $c['PeerBase'] !== (string) $env['from']) {
             return $this->errorReply($snap, $env, 'wrong-sender', 'transfer does not belong to sender');
         }
         if ($t['State'] === 'SETTLED' || $t['State'] === 'COMMITTED') {
@@ -506,7 +501,7 @@ trait FederationTrait
             return $this->errorReply($snap, $env, 'unknown-transfer', 'no matching outgoing transfer');
         }
         $c = &self::contactById($snap, (string) $t['ContactID']);
-        if ($c === null || $c['PeerHost'] !== self::hostOf((string) $env['from'])) {
+        if ($c === null || $c['PeerBase'] !== (string) $env['from']) {
             return $this->errorReply($snap, $env, 'wrong-sender', 'transfer does not belong to sender');
         }
         if ($t['State'] === 'SETTLED') {
@@ -528,7 +523,7 @@ trait FederationTrait
             return null;
         }
         $c = &self::contactById($snap, (string) $t['ContactID']);
-        if ($c === null || $c['PeerHost'] !== self::hostOf((string) $env['from'])) {
+        if ($c === null || $c['PeerBase'] !== (string) $env['from']) {
             return null;
         }
         try {
@@ -550,7 +545,7 @@ trait FederationTrait
             return null;
         }
         $c = &self::contactById($snap, (string) $t['ContactID']);
-        if ($c === null || $c['PeerHost'] !== self::hostOf((string) $env['from'])) {
+        if ($c === null || $c['PeerBase'] !== (string) $env['from']) {
             return null;
         }
         try {
@@ -572,10 +567,9 @@ trait FederationTrait
             throw new \InvalidArgumentException('delta must be non-zero');
         }
         return $this->store->transact(function (array &$snap) use ($peerBase, $delta, $memo): array {
-            $host = self::hostOf($peerBase);
-            $c = &self::contactByHost($snap, $host);
+            $c = &self::contactByBase($snap, $peerBase);
             if ($c === null || empty($c['Active']) || !empty($c['Closed'])) {
-                throw new \RuntimeException("no active contact with $host");
+                throw new \RuntimeException("no active contact with $peerBase");
             }
             if (!empty($c['Busy'])) {
                 throw new \RuntimeException('contact busy (§6.3)');
@@ -601,8 +595,7 @@ trait FederationTrait
     private function hReserveAdjust(array &$snap, array $env): array
     {
         $p = (array) ($env['payload'] ?? []);
-        $host = self::hostOf((string) $env['from']);
-        $c = &self::contactByHost($snap, $host);
+        $c = &self::contactByBase($snap, (string) $env['from']);
         if ($c === null || empty($c['Active']) || !empty($c['Closed'])) {
             return $this->errorReply($snap, $env, 'unknown-contact', 'no active contact');
         }
@@ -637,8 +630,7 @@ trait FederationTrait
     private function hReserveAccept(array &$snap, array $env): ?array
     {
         $p = (array) ($env['payload'] ?? []);
-        $host = self::hostOf((string) $env['from']);
-        $c = &self::contactByHost($snap, $host);
+        $c = &self::contactByBase($snap, (string) $env['from']);
         if ($c === null) {
             return $this->errorReply($snap, $env, 'unknown-contact', 'no contact');
         }
@@ -668,9 +660,9 @@ trait FederationTrait
     public function closeContact(string $peerBase, string $note = ''): ?array
     {
         return $this->store->transact(function (array &$snap) use ($peerBase, $note): array {
-            $c = &self::contactByHost($snap, self::hostOf($peerBase));
+            $c = &self::contactByBase($snap, $peerBase);
             if ($c === null) {
-                throw new \RuntimeException('no contact with ' . self::hostOf($peerBase));
+                throw new \RuntimeException('no contact with ' . $peerBase);
             }
             $c['Closed'] = true;
             return $this->buildSigned($snap, 'contact.close', $peerBase, '',
@@ -680,7 +672,7 @@ trait FederationTrait
 
     private function hContactClose(array &$snap, array $env): ?array
     {
-        $c = &self::contactByHost($snap, self::hostOf((string) $env['from']));
+        $c = &self::contactByBase($snap, (string) $env['from']);
         if ($c !== null) {
             $c['Closed'] = true;
         }
@@ -691,7 +683,7 @@ trait FederationTrait
     {
         // Informational (§6): actual reserve changes go through reserve.adjust, so
         // we acknowledge by accepting the envelope and make no state change.
-        $c = &self::contactByHost($snap, self::hostOf((string) $env['from']));
+        $c = &self::contactByBase($snap, (string) $env['from']);
         if ($c === null) {
             return $this->errorReply($snap, $env, 'unknown-contact', 'no contact');
         }
@@ -715,7 +707,7 @@ trait FederationTrait
     private function hMemberLookup(array &$snap, array $env): array
     {
         // Only answer over an active contact (§11).
-        $c = &self::contactByHost($snap, self::hostOf((string) $env['from']));
+        $c = &self::contactByBase($snap, (string) $env['from']);
         if ($c === null || empty($c['Active'])) {
             return $this->errorReply($snap, $env, 'no-contact', 'lookups require an active contact');
         }
@@ -850,7 +842,7 @@ trait FederationTrait
     public function reconcileAgainst(string $peerBase, array $cp): array
     {
         return $this->store->transact(function (array &$snap) use ($peerBase, $cp): array {
-            $c = &self::contactByHost($snap, self::hostOf($peerBase));
+            $c = &self::contactByBase($snap, $peerBase);
             if ($c === null) {
                 return ['compared' => false];
             }

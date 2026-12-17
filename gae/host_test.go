@@ -32,7 +32,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // parity, and a payment from one group's member to the other's clears through
 // the pool — in process, with the full signed protocol.
 func TestHostTwoGroupsLinkAndPay(t *testing.T) {
-	h := NewHost("g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
+	h := NewHost("https://kafumu.test", "g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
 	a, err := h.Open("barreiro", "Barreiro")
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +91,7 @@ func TestHostTwoGroupsLinkAndPay(t *testing.T) {
 // both sides agree on the channel history, reserves mirror, and no money is
 // made or lost.
 func TestHostConcurrentCrossPayments(t *testing.T) {
-	h := NewHost("g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
+	h := NewHost("https://kafumu.test", "g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
 	a, _ := h.Open("lisboa", "Lisboa")
 	b, _ := h.Open("porto", "Porto")
 	for _, m := range []struct {
@@ -189,7 +189,7 @@ func TestHostConcurrentCrossPayments(t *testing.T) {
 // retires the reserve it held for it (its supply shrinks by exactly that),
 // both chains verify, and the group is gone from the host.
 func TestHostRemove(t *testing.T) {
-	h := NewHost("g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
+	h := NewHost("https://kafumu.test", "g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
 	a, _ := h.Open("gone", "Gone")
 	b, _ := h.Open("stays", "Stays")
 	b.AddMember("bea", "", 0)
@@ -197,7 +197,7 @@ func TestHostRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the link", func() bool { return a.ContactActive(h.Base("stays")) && b.ContactActive(h.Base("gone")) })
-	held := b.Balance(ledger.NodeWalletPrefix + a.Host())
+	held := b.Balance(ledger.NodeWalletPrefix + a.PeerToken())
 	supply := b.Ledger().MoneySupply()
 	if held <= 0 {
 		t.Fatalf("stays holds %d for gone", held)
@@ -208,8 +208,8 @@ func TestHostRemove(t *testing.T) {
 	if h.Group("gone") != nil {
 		t.Fatal("still on the host")
 	}
-	if b.Balance(ledger.NodeWalletPrefix+a.Host()) != 0 || b.Ledger().MoneySupply() != supply-held {
-		t.Fatalf("reserve not retired: wallet %d, supply %d (was %d, held %d)", b.Balance(ledger.NodeWalletPrefix+a.Host()), b.Ledger().MoneySupply(), supply, held)
+	if b.Balance(ledger.NodeWalletPrefix+a.PeerToken()) != 0 || b.Ledger().MoneySupply() != supply-held {
+		t.Fatalf("reserve not retired: wallet %d, supply %d (was %d, held %d)", b.Balance(ledger.NodeWalletPrefix+a.PeerToken()), b.Ledger().MoneySupply(), supply, held)
 	}
 	if b.ContactActive(h.Base("gone")) {
 		t.Fatal("the link is still open")
@@ -226,7 +226,7 @@ func TestHostRemove(t *testing.T) {
 // clock starts at its first request, and a request three days later finds
 // the three dividends already paid (one each: P1D, a member).
 func TestSettleFirst(t *testing.T) {
-	h := NewHost("g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
+	h := NewHost("https://kafumu.test", "g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
 	g, err := h.Open("barreiro", "Barreiro")
 	if err != nil {
 		t.Fatal(err)

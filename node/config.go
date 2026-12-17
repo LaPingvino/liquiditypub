@@ -30,7 +30,7 @@ type MemberConfig struct {
 // Config fully describes a node. Everything here is node-internal policy except
 // the fields that surface in the identity document (§3).
 type Config struct {
-	Base        string // https origin, e.g. https://riverside.example
+	Base        string // canonical base: https origin, or a directory URL such as https://kafumu.com/lp/g/barreiro (§3)
 	Name        string
 	Description string
 
@@ -69,7 +69,8 @@ type Config struct {
 	PrivKey ed25519.PrivateKey
 }
 
-// host extracts the bare host (used for node:<host> wallets and outbox names).
+// host extracts the bare host of a base URL. Host is NOT a peer identity:
+// two directory-based nodes may share one origin (PROTOCOL §3).
 func host(base string) string {
 	u, err := url.Parse(base)
 	if err != nil || u.Host == "" {
@@ -78,6 +79,33 @@ func host(base string) string {
 	}
 	return u.Host
 }
+
+// normBase canonicalizes a node base for identity comparisons and map
+// keying: no trailing slash (PROTOCOL §3).
+func normBase(base string) string {
+	return strings.TrimRight(base, "/")
+}
+
+// peerToken names a peer in filenames and ledger wallet suffixes (§5.1):
+// the base's host followed by each path segment, joined with "-". For a
+// root-based node the token is exactly the host, so existing wallets and
+// outbox files keep their names.
+func peerToken(base string) string {
+	u, err := url.Parse(normBase(base))
+	if err != nil || u.Host == "" {
+		return host(base)
+	}
+	tok := u.Host
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg != "" {
+			tok += "-" + seg
+		}
+	}
+	return tok
+}
+
+// PeerToken returns this node's own §5.1 peer token.
+func (n *Node) PeerToken() string { return peerToken(n.cfg.Base) }
 
 // identityPath is the well-known identity document path (§3).
 const identityPath = "/.well-known/liquiditypub"
@@ -138,8 +166,8 @@ func (n *Node) IdentityDoc() map[string]any {
 
 // peerList returns the revealed contact peers (§3), sorted for determinism.
 func (n *Node) peerList() []any {
-	out := make([]any, 0, len(n.contactByHost))
-	for _, c := range n.contactByHost {
+	out := make([]any, 0, len(n.contactByBase))
+	for _, c := range n.contactByBase {
 		if c.Active && !c.Closed {
 			out = append(out, c.PeerBase)
 		}

@@ -53,7 +53,7 @@ func (n *Node) RotateKey() (string, error) {
 		to  string
 		env map[string]any
 	}
-	for _, c := range n.contactByHost {
+	for _, c := range n.contactByBase {
 		if c.Closed {
 			continue
 		}

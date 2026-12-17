@@ -23,7 +23,7 @@ func (n *Node) Host() string { return host(n.cfg.Base) }
 func (n *Node) ContactActive(peerBase string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	c := n.contactByHost[host(peerBase)]
+	c := n.contactByBase[normBase(peerBase)]
 	return c != nil && c.Active && !c.Closed
 }
 
@@ -32,7 +32,7 @@ func (n *Node) ContactActive(peerBase string) bool {
 func (n *Node) ContactByPeer(peerBase string) (ContactView, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	c := n.contactByHost[host(peerBase)]
+	c := n.contactByBase[normBase(peerBase)]
 	if c == nil {
 		return ContactView{}, false
 	}
@@ -80,14 +80,18 @@ func (n *Node) AdminAuthorized(bearer string) bool {
 	return len(bearer) > len(p) && bearer[:len(p)] == p && bearer[len(p):] == n.cfg.AdminToken
 }
 
-// IsActivePeer reports whether the given base URL or host is an active,
-// non-closed contact peer — used to gate "peers"-level log access (§9.3).
+// IsActivePeer reports whether the given base URL (or, for root-based
+// peers, bare host) is an active, non-closed contact peer — used to gate
+// "peers"-level log access (§9.3).
 func (n *Node) IsActivePeer(peerBaseOrHost string) bool {
 	if peerBaseOrHost == "" {
 		return false
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	c := n.contactByHost[host(peerBaseOrHost)]
+	c := n.contactByBase[normBase(peerBaseOrHost)]
+	if c == nil {
+		c = n.contactByBase["https://"+peerBaseOrHost]
+	}
 	return c != nil && c.Active && !c.Closed
 }

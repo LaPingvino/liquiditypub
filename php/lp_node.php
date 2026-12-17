@@ -197,14 +197,14 @@ class Node
         $led = $this->ledgerFrom($snap);
         $contacts = [];
         foreach ($snap['contacts'] ?? [] as $c) {
-            $host = (string) ($c['PeerHost'] ?? '');
+            $peerBase = (string) ($c['PeerBase'] ?? '');
             $contacts[] = [
                 'peer'               => (string) ($c['PeerBase'] ?? ''),
                 'contact_id'         => (string) ($c['ID'] ?? ''),
                 'peer_reserve_here'  => (int) ($c['MyReserveOfPeer'] ?? 0),
                 'op_seq'             => (int) ($c['OpSeq'] ?? 0),
                 'channel_root'       => self::contactRootB64($c),
-                'last_seq_processed' => (int) ($snap['inbound'][$host]['last_seq'] ?? 0),
+                'last_seq_processed' => (int) ($snap['inbound'][$peerBase]['last_seq'] ?? 0),
             ];
         }
         $cp = [
@@ -237,12 +237,12 @@ class Node
     }
 
     /** outboxFor returns the ordered envelopes addressed to a peer host (§5.1). */
-    public function outboxFor(string $peerHost): array
+    public function outboxFor(string $peerToken): array
     {
         $snap = $this->store->load() ?? Store::emptySnapshot();
         $ob = $snap['outbox'] ?? [];
-        if (is_array($ob) && isset($ob[$peerHost]) && is_array($ob[$peerHost])) {
-            return array_values($ob[$peerHost]);
+        if (is_array($ob) && isset($ob[$peerToken]) && is_array($ob[$peerToken])) {
+            return array_values($ob[$peerToken]);
         }
         return [];
     }
@@ -394,9 +394,8 @@ class Node
         if ($id === '') {
             return 'malformed';
         }
-        $fromHost = self::hostOf($from);
         $inbound = (array) ($snap['inbound'] ?? []);
-        $ci = $inbound[$fromHost] ?? ['seen_ids' => [], 'last_seq' => 0];
+        $ci = $inbound[$from] ?? ['seen_ids' => [], 'last_seq' => 0];
         if (in_array($id, (array) ($ci['seen_ids'] ?? []), true)) {
             return 'duplicate';
         }
@@ -456,9 +455,9 @@ class Node
         if ($doc !== null) {
             $this->registerPeerFromDoc($doc);
         }
-        $myHost = self::hostOf((string) $this->cfg['base']);
+        $myToken = self::peerTokenOf((string) $this->cfg['base']);
         $accepted = 0;
-        foreach ($t->fetchOutbox($peerBase, $myHost) as $env) {
+        foreach ($t->fetchOutbox($peerBase, $myToken) as $env) {
             if (is_array($env) && $this->processInbound($env, false)['verdict'] === 'ok') {
                 $accepted++;
             }
@@ -469,9 +468,9 @@ class Node
     /** pushOutboxTo delivers our queued envelopes for a peer to its inbox (§5.2). */
     public function pushOutboxTo(HttpTransport $t, string $peerBase): int
     {
-        $host = self::hostOf($peerBase);
+        $token = self::peerTokenOf($peerBase);
         $sent = 0;
-        foreach ($this->outboxFor($host) as $env) {
+        foreach ($this->outboxFor($token) as $env) {
             if ($t->pushInbox($peerBase, $env) === 202) {
                 $sent++;
             }
@@ -502,7 +501,8 @@ class Node
     private function peerBaseForHost(string $host): ?string
     {
         foreach (($this->store->load()['contacts'] ?? []) as $c) {
-            if (($c['PeerHost'] ?? '') === $host) {
+            if (($c['PeerHost'] ?? '') === $host
+                || self::peerTokenOf((string) ($c['PeerBase'] ?? '')) === str_replace('/', '-', $host)) {
                 return (string) $c['PeerBase'];
             }
         }
@@ -595,6 +595,22 @@ class Node
             return false;
         }
         return strncmp($keyId, $from, strlen($from)) === 0 && $keyId[strlen($from)] === '/';
+    }
+
+    /** peerTokenOf derives the §5.1 peer token: host + each path segment,
+     * joined with "-". For root-based nodes the token is exactly the host. */
+    public static function peerTokenOf(string $base): string
+    {
+        $tok = self::hostOf($base);
+        $path = parse_url($base, PHP_URL_PATH);
+        if (is_string($path)) {
+            foreach (explode('/', $path) as $seg) {
+                if ($seg !== '') {
+                    $tok .= '-' . $seg;
+                }
+            }
+        }
+        return $tok;
     }
 
     public static function hostOf(string $base): string

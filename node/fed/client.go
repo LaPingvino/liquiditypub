@@ -41,10 +41,13 @@ func (s *HTTPSender) Deliver(peerBase string, env map[string]any) error {
 	return nil
 }
 
-// FetchOutbox retrieves the envelopes a peer has addressed to myHost, in seq
-// order (§5.1). A missing or empty outbox is not an error.
-func (s *HTTPSender) FetchOutbox(peerBase, myHost string) ([]map[string]any, error) {
-	resp, err := s.Client.Get(peerBase + "/lp/outbox/" + myHost + ".json")
+// FetchOutbox retrieves the envelopes a peer has addressed to myToken (the
+// §5.1 peer token of our own base), in seq order (§5.1). The URL follows the
+// §3 endpoint rule: the fixed path is appended to the canonical base, so a
+// directory-based peer's outbox is under its path prefix. A missing or empty
+// outbox is not an error.
+func (s *HTTPSender) FetchOutbox(peerBase, myToken string) ([]map[string]any, error) {
+	resp, err := s.Client.Get(peerBase + "/lp/outbox/" + myToken + ".json")
 	if err != nil {
 		return nil, err
 	}
@@ -80,9 +83,9 @@ func (s *HTTPSender) FetchOutbox(peerBase, myHost string) ([]map[string]any, err
 }
 
 // FetchCheckpoint retrieves a peer's signed checkpoint (§8.3), public in every
-// transparency mode. The endpoint is the conventional /lp/checkpoint.json; a
-// fully general client would resolve endpoints.checkpoint from the identity
-// document first.
+// transparency mode. The URL follows the §3 endpoint rule: the fixed path is
+// appended to the canonical base (the identity document's endpoints publish
+// this same suffix).
 func (s *HTTPSender) FetchCheckpoint(peerBase string) (map[string]any, error) {
 	resp, err := s.Client.Get(peerBase + "/lp/checkpoint.json")
 	if err != nil {

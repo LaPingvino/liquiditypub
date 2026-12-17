@@ -114,7 +114,7 @@ func TestSweepGroups(t *testing.T) {
 	db := emulator(t)
 	ctx := context.Background()
 	suffix := fmt.Sprint(os.Getpid())
-	h := NewHost("g.kafumu.test", func(id string) store.Store { return NewDSStore(db, id) }, groupCfg)
+	h := NewHost("https://kafumu.test", "g.kafumu.test", func(id string) store.Store { return NewDSStore(db, id) }, groupCfg)
 	old, recent := "old-"+suffix, "new-"+suffix
 	for _, g := range []struct {
 		gid   string

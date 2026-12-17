@@ -62,6 +62,10 @@ type Contact struct {
 	Diverged bool
 }
 
+// peerToken is this contact's §5.1 token, derived from the full canonical
+// base: ledger wallets and outbox files are named by it, never by host alone.
+func (c *Contact) peerToken() string { return peerToken(c.PeerBase) }
+
 // channelRootB64 encodes the current root for checkpoints (§8.3).
 func (c *Contact) channelRootB64() string {
 	return base64.RawURLEncoding.EncodeToString(c.ChannelRoot[:])
@@ -139,21 +143,21 @@ func (n *Node) OpenContact(peerBase string, mySeed int64, note string) (string, 
 		return "", fmt.Errorf("seed must be positive")
 	}
 	n.mu.Lock()
-	peerHost := host(peerBase)
-	if _, exists := n.contactByHost[peerHost]; exists {
+	peerBase = normBase(peerBase)
+	if _, exists := n.contactByBase[peerBase]; exists {
 		n.mu.Unlock()
-		return "", fmt.Errorf("contact with %s already exists", peerHost)
+		return "", fmt.Errorf("contact with %s already exists", peerBase)
 	}
 	id := newID()
 	c := &Contact{
 		ID:           id,
 		PeerBase:     peerBase,
-		PeerHost:     peerHost,
+		PeerHost:     host(peerBase),
 		IAmProposer:  true,
 		ProposerSeed: mySeed,
 	}
 	n.contacts[id] = c
-	n.contactByHost[peerHost] = c
+	n.contactByBase[peerBase] = c
 	env := n.buildSigned("contact.propose", peerBase, "", map[string]any{
 		"contact_id": id,
 		"my_seed":    mySeed,
@@ -178,24 +182,23 @@ func (n *Node) handleContactPropose(env map[string]any) map[string]any {
 	}
 	id := pStr(p, "contact_id")
 	fromBase := envStr(env, "from")
-	fromHost := host(fromBase)
 	proposerSeed, ok := pInt(p, "my_seed")
 	if !ok || proposerSeed <= 0 {
 		return n.errorReply(env, "malformed", "invalid my_seed")
 	}
-	if _, exists := n.contactByHost[fromHost]; exists {
-		return n.errorReply(env, "duplicate-contact", "already have a contact with "+fromHost)
+	if _, exists := n.contactByBase[fromBase]; exists {
+		return n.errorReply(env, "duplicate-contact", "already have a contact with "+fromBase)
 	}
 	c := &Contact{
 		ID:            id,
 		PeerBase:      fromBase,
-		PeerHost:      fromHost,
+		PeerHost:      host(fromBase),
 		IAmProposer:   false,
 		ProposerSeed:  proposerSeed,
 		ResponderSeed: responderSeed,
 	}
 	// Apply our seed leg: node:<proposer> += responderSeed, from issuance (§6.1).
-	if err := n.seedLedger(c.PeerHost, responderSeed); err != nil {
+	if err := n.seedLedger(c.peerToken(), responderSeed); err != nil {
 		return n.errorReply(env, "internal", err.Error())
 	}
 	c.MyReserveOfPeer = responderSeed // our currency, our custody
@@ -205,7 +208,7 @@ func (n *Node) handleContactPropose(env map[string]any) map[string]any {
 	}
 	c.Active = true
 	n.contacts[id] = c
-	n.contactByHost[fromHost] = c
+	n.contactByBase[fromBase] = c
 	return n.buildSigned("contact.accept", fromBase, envStr(env, "id"), map[string]any{
 		"contact_id": id,
 		"my_seed":    responderSeed,
@@ -224,7 +227,7 @@ func (n *Node) handleContactAccept(env map[string]any) map[string]any {
 	if c == nil || !c.IAmProposer {
 		return n.errorReply(env, "unknown-contact", "no matching pending contact")
 	}
-	if c.PeerHost != host(envStr(env, "from")) {
+	if c.PeerBase != envStr(env, "from") {
 		return n.errorReply(env, "wrong-sender", "contact does not belong to sender")
 	}
 	if c.Active {
@@ -235,7 +238,7 @@ func (n *Node) handleContactAccept(env map[string]any) map[string]any {
 		return n.errorReply(env, "malformed", "invalid my_seed")
 	}
 	c.ResponderSeed = responderSeed
-	if err := n.seedLedger(c.PeerHost, c.ProposerSeed); err != nil {
+	if err := n.seedLedger(c.peerToken(), c.ProposerSeed); err != nil {
 		return n.errorReply(env, "internal", err.Error())
 	}
 	c.MyReserveOfPeer = c.ProposerSeed  // our currency, our custody
@@ -252,10 +255,10 @@ func (n *Node) handleContactAccept(env map[string]any) map[string]any {
 // is allowed to finish.
 func (n *Node) CloseContact(peerBase, note string) error {
 	n.mu.Lock()
-	c := n.contactByHost[host(peerBase)]
+	c := n.contactByBase[normBase(peerBase)]
 	if c == nil {
 		n.mu.Unlock()
-		return fmt.Errorf("no contact with %s", host(peerBase))
+		return fmt.Errorf("no contact with %s", peerBase)
 	}
 	c.Closed = true
 	env := n.buildSigned("contact.close", c.PeerBase, "", map[string]any{
@@ -270,7 +273,7 @@ func (n *Node) CloseContact(peerBase, note string) error {
 
 // handleContactClose freezes the contact on receipt (§6).
 func (n *Node) handleContactClose(env map[string]any) map[string]any {
-	if c := n.contactByHost[host(envStr(env, "from"))]; c != nil {
+	if c := n.contactByBase[envStr(env, "from")]; c != nil {
 		c.Closed = true
 	}
 	return nil
@@ -280,7 +283,7 @@ func (n *Node) handleContactClose(env map[string]any) map[string]any {
 // informational — actual reserve changes go through reserve.adjust — so we
 // acknowledge by accepting the envelope and make no state change.
 func (n *Node) handleContactUpdate(env map[string]any) map[string]any {
-	if c := n.contactByHost[host(envStr(env, "from"))]; c == nil {
+	if c := n.contactByBase[envStr(env, "from")]; c == nil {
 		return n.errorReply(env, "unknown-contact", "no contact")
 	}
 	return nil
@@ -288,13 +291,13 @@ func (n *Node) handleContactUpdate(env map[string]any) map[string]any {
 
 // seedLedger books our seed leg: our node wallet for the peer grows, sourced
 // from `issuance` (freshly issued; a treasury variant is pure node policy, §6.1).
-func (n *Node) seedLedger(peerHost string, amount int64) error {
+func (n *Node) seedLedger(peerTok string, amount int64) error {
 	_, err := n.led.Append(ledger.Tx{
 		ID:      newID(),
 		Type:    ledger.TxSeed,
 		Created: n.clock().Format(time.RFC3339),
 		Entries: []ledger.Entry{
-			{Account: ledger.NodeWalletPrefix + peerHost, Amount: amount},
+			{Account: ledger.NodeWalletPrefix + peerTok, Amount: amount},
 			{Account: ledger.AcctIssuance, Amount: -amount},
 		},
 	})
@@ -308,14 +311,14 @@ func (n *Node) seedLedger(peerHost string, amount int64) error {
 func (n *Node) RetireReserve(peerBase string) (int64, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	c := n.contactByHost[host(peerBase)]
+	c := n.contactByBase[normBase(peerBase)]
 	if c == nil {
-		return 0, fmt.Errorf("no contact with %s", host(peerBase))
+		return 0, fmt.Errorf("no contact with %s", peerBase)
 	}
 	if !c.Closed {
-		return 0, fmt.Errorf("contact with %s is open: close it first", host(peerBase))
+		return 0, fmt.Errorf("contact with %s is open: close it first", peerBase)
 	}
-	acct := ledger.NodeWalletPrefix + host(peerBase)
+	acct := ledger.NodeWalletPrefix + c.peerToken()
 	bal := n.led.Balance(acct)
 	if bal <= 0 {
 		return 0, nil

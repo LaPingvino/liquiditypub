@@ -39,10 +39,10 @@ class HttpTransport
         return $this->get(rtrim($peerBase, '/') . LP_IDENTITY_PATH_T);
     }
 
-    /** fetchOutbox returns the envelopes a peer has addressed to myHost (§5.1). */
-    public function fetchOutbox(string $peerBase, string $myHost): array
+    /** fetchOutbox returns the envelopes a peer has addressed to myToken (our §5.1 peer token) (§5.1). */
+    public function fetchOutbox(string $peerBase, string $myToken): array
     {
-        $v = $this->get(rtrim($peerBase, '/') . '/lp/outbox/' . rawurlencode($myHost) . '.json');
+        $v = $this->get(rtrim($peerBase, '/') . '/lp/outbox/' . rawurlencode($myToken) . '.json');
         return is_array($v) ? $v : [];
     }
 

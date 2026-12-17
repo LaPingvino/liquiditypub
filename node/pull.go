@@ -19,7 +19,7 @@ func (n *Node) PollPeer(peerBase string) (int, error) {
 	if s == nil {
 		return 0, nil
 	}
-	envs, err := s.FetchOutbox(peerBase, n.Host())
+	envs, err := s.FetchOutbox(peerBase, n.PeerToken())
 	if err != nil {
 		return 0, err
 	}
@@ -86,8 +86,8 @@ func (n *Node) StartKeyRefresher(interval time.Duration, stop <-chan struct{}) {
 func (n *Node) openPeerBases() []string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	out := make([]string, 0, len(n.contactByHost))
-	for _, c := range n.contactByHost {
+	out := make([]string, 0, len(n.contactByBase))
+	for _, c := range n.contactByBase {
 		if !c.Closed {
 			out = append(out, c.PeerBase)
 		}

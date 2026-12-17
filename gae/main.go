@@ -79,7 +79,7 @@ func main() {
 			log.Fatal(err)
 		}
 		n, err = lpnode.Restore(cfg, exitOnConflict{NewDSStore(db, nodeID)})
-		h = NewHost(env("LP_GROUP_DOMAIN", "g.kafumu.com"), func(id string) store.Store { return exitOnConflict{NewDSStore(db, id)} }, groupCfg)
+		h = NewHost(base, env("LP_GROUP_DOMAIN", "g.kafumu.com"), func(id string) store.Store { return exitOnConflict{NewDSStore(db, id)} }, groupCfg)
 	} else {
 		// Local, no Datastore: in memory, and the admin API closed (a random
 		// token nobody knows).
@@ -87,7 +87,7 @@ func main() {
 		rand.Read(tok)
 		cfg.AdminToken = hex.EncodeToString(tok)
 		n, err = lpnode.NewNode(cfg)
-		h = NewHost(env("LP_GROUP_DOMAIN", "g.kafumu.com"), func(string) store.Store { return store.Nop{} }, groupCfg)
+		h = NewHost(base, env("LP_GROUP_DOMAIN", "g.kafumu.com"), func(string) store.Store { return store.Nop{} }, groupCfg)
 	}
 	if err != nil {
 		log.Fatal(err)

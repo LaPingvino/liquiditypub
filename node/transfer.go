@@ -44,11 +44,10 @@ func localPart(addr string) string {
 // view, open the state machine, lock the contact, and send transfer.propose.
 func (n *Node) StartTransfer(peerBase, fromMember, toMember string, src int64, note string) (string, error) {
 	n.mu.Lock()
-	peerHost := host(peerBase)
-	c := n.contactByHost[peerHost]
+	c := n.contactByBase[normBase(peerBase)]
 	if c == nil || !c.Active || c.Closed {
 		n.mu.Unlock()
-		return "", fmt.Errorf("no active contact with %s", peerHost)
+		return "", fmt.Errorf("no active contact with %s", peerBase)
 	}
 	if c.Diverged {
 		n.mu.Unlock()
@@ -126,8 +125,7 @@ func (n *Node) handleTransferPropose(env map[string]any) map[string]any {
 	if tid == "" {
 		return n.errorReply(env, "malformed", "missing transfer_id")
 	}
-	fromHost := host(envStr(env, "from"))
-	c := n.contactByHost[fromHost]
+	c := n.contactByBase[envStr(env, "from")]
 	if c == nil || !c.Active || c.Closed {
 		return n.rejectTransfer(env, tid, "unknown-contact", "no active contact")
 	}
@@ -209,7 +207,7 @@ func (n *Node) handleTransferAccept(env map[string]any) map[string]any {
 		Created: n.clock().Format(time.RFC3339),
 		Entries: []ledger.Entry{
 			{Account: ledger.MemberPrefix + localPart(t.FromMember), Amount: -t.SrcAmount},
-			{Account: ledger.NodeWalletPrefix + c.PeerHost, Amount: t.SrcAmount},
+			{Account: ledger.NodeWalletPrefix + c.peerToken(), Amount: t.SrcAmount},
 		},
 	})
 	if err != nil {
@@ -259,7 +257,7 @@ func (n *Node) handleTransferCommit(env map[string]any) map[string]any {
 		Ref:     t.ID,
 		Created: n.clock().Format(time.RFC3339),
 		Entries: []ledger.Entry{
-			{Account: ledger.NodeWalletPrefix + c.PeerHost, Amount: -t.DstAmount},
+			{Account: ledger.NodeWalletPrefix + c.peerToken(), Amount: -t.DstAmount},
 			{Account: ledger.MemberPrefix + localPart(t.ToMember), Amount: t.DstAmount},
 		},
 	})

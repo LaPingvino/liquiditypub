@@ -43,8 +43,8 @@ func (n *Node) pushWorker() {
 			hosts = append(hosts, h)
 		}
 		n.mu.Unlock()
-		for _, h := range hosts {
-			n.pushHost(s, h)
+		for _, tok := range hosts {
+			n.pushHost(s, tok)
 		}
 	}
 }
@@ -53,14 +53,14 @@ func (n *Node) pushWorker() {
 // ascending seq order, advancing the per-peer cursor only on a successful send
 // and stopping at the first failure. Idempotent: the cursor is in-memory, so a
 // restart re-pushes and the receiver dedups by id.
-func (n *Node) pushHost(s Sender, host string) {
+func (n *Node) pushHost(s Sender, tok string) {
 	for {
 		n.mu.Lock()
 		var env map[string]any
 		var seq int64
 		var base string
-		for _, e := range n.outbox[host] {
-			if sq, ok := asInt(e["seq"]); ok && sq > n.pushed[host] {
+		for _, e := range n.outbox[tok] {
+			if sq, ok := asInt(e["seq"]); ok && sq > n.pushed[tok] {
 				env, seq, base = e, sq, envStr(e, "to")
 				break
 			}
@@ -70,12 +70,12 @@ func (n *Node) pushHost(s Sender, host string) {
 			return
 		}
 		if err := s.Deliver(base, env); err != nil {
-			log.Printf("%s: deliver %v to %s (seq %d): %v — will retry", n.cfg.Base, env["type"], host, seq, err)
+			log.Printf("%s: deliver %v to %s (seq %d): %v — will retry", n.cfg.Base, env["type"], tok, seq, err)
 			return
 		}
 		n.mu.Lock()
-		if seq > n.pushed[host] {
-			n.pushed[host] = seq
+		if seq > n.pushed[tok] {
+			n.pushed[tok] = seq
 		}
 		n.mu.Unlock()
 	}
@@ -122,9 +122,11 @@ func (n *Node) ProcessInbound(env map[string]any) string {
 	if major, _, _ := strings.Cut(envStr(env, "lp"), "."); major != "0" {
 		return conformance.VerdictMalformed
 	}
-	// §4: an envelope must be addressed to us. Compare hosts so scheme/trailing
-	// differences don't matter.
-	if to := envStr(env, "to"); to != "" && host(to) != host(n.cfg.Base) {
+	// §4: an envelope must be addressed to us. Compare full canonical bases
+	// (a directory-based node shares its host with other nodes, so a host
+	// comparison would accept envelopes meant for a co-tenant); a trailing
+	// slash difference is tolerated.
+	if to := envStr(env, "to"); to != "" && normBase(to) != normBase(n.cfg.Base) {
 		return conformance.VerdictMalformed
 	}
 	fromBase := envStr(env, "from")
@@ -140,8 +142,7 @@ func (n *Node) ProcessInbound(env map[string]any) string {
 		n.mu.Lock()
 	}
 
-	fromHost := host(fromBase)
-	ci := n.inbound(fromHost)
+	ci := n.inbound(fromBase)
 	st := conformance.ValidationState{
 		Keys: n.peerKeys, SeenIDs: ci.seenIDs, LastSeq: ci.lastSeq, Now: n.clock(),
 	}
@@ -234,17 +235,17 @@ func (n *Node) route(env map[string]any) map[string]any {
 // §13). Returns nil when the sender does not own the object. Caller holds n.mu.
 func (n *Node) senderContact(env map[string]any, contactID string) *Contact {
 	c := n.contacts[contactID]
-	if c == nil || c.PeerHost != host(envStr(env, "from")) {
+	if c == nil || c.PeerBase != envStr(env, "from") {
 		return nil
 	}
 	return c
 }
 
-func (n *Node) inbound(fromHost string) *channelInbound {
-	ci := n.inState[fromHost]
+func (n *Node) inbound(fromBase string) *channelInbound {
+	ci := n.inState[fromBase]
 	if ci == nil {
 		ci = &channelInbound{seenIDs: map[string]bool{}, replies: map[string]map[string]any{}}
-		n.inState[fromHost] = ci
+		n.inState[fromBase] = ci
 	}
 	return ci
 }
@@ -346,7 +347,7 @@ func (n *Node) handleMemberLookup(env map[string]any) map[string]any {
 		return n.errorReply(env, "malformed", "missing payload")
 	}
 	// Only answer over an active contact (§11).
-	if c := n.contactByHost[host(envStr(env, "from"))]; c == nil || !c.Active {
+	if c := n.contactByBase[envStr(env, "from")]; c == nil || !c.Active {
 		return n.errorReply(env, "no-contact", "lookups require an active contact")
 	}
 	member := pStr(p, "member")
@@ -365,9 +366,9 @@ func (n *Node) handleMemberLookup(env map[string]any) map[string]any {
 func (n *Node) Checkpoint() map[string]any {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	contacts := make([]any, 0, len(n.contactByHost))
-	for _, c := range n.contactByHost {
-		ci := n.inState[c.PeerHost]
+	contacts := make([]any, 0, len(n.contactByBase))
+	for _, c := range n.contactByBase {
+		ci := n.inState[c.PeerBase]
 		var lastSeq int64
 		if ci != nil {
 			lastSeq = ci.lastSeq
@@ -405,11 +406,12 @@ func (n *Node) Checkpoint() map[string]any {
 	return cp
 }
 
-// OutboxFor returns the ordered envelopes addressed to a peer host (§5.1).
-func (n *Node) OutboxFor(peerHost string) []map[string]any {
+// OutboxFor returns the ordered envelopes addressed to the peer named by
+// the §5.1 token (§5.1).
+func (n *Node) OutboxFor(peerTok string) []map[string]any {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	src := n.outbox[peerHost]
+	src := n.outbox[peerTok]
 	out := make([]map[string]any, len(src))
 	copy(out, src)
 	return out

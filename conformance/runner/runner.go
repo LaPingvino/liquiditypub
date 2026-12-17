@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -25,7 +26,7 @@ type IdentityDoc struct {
 	// as a fallback during the transition, until deployed nodes have
 	// been redeployed with the "lp" field.
 	LegacyVersion string `json:"liquiditypub"`
-	Node    struct {
+	Node          struct {
 		Name string `json:"name"`
 		Base string `json:"base"`
 	} `json:"node"`
@@ -55,7 +56,8 @@ func (id *IdentityDoc) EffectiveVersion() string {
 }
 
 type Checkpoint struct {
-	LogSeq   int64 `json:"log_seq"`
+	Node     string `json:"node"`
+	LogSeq   int64  `json:"log_seq"`
 	Contacts []struct {
 		Peer            string `json:"peer"`
 		ContactID       string `json:"contact_id"`
@@ -82,6 +84,10 @@ func getJSON(url string, v any) error {
 // CheckNode validates one node's read surface: identity document shape and a
 // public, well-formed checkpoint.
 func CheckNode(base string) ([]Result, *IdentityDoc, *Checkpoint) {
+	// Canonical bases carry no trailing slash (§3); endpoint URLs are formed
+	// by appending the endpoint path to the base, so a directory-based base
+	// keeps its full path prefix.
+	base = strings.TrimRight(base, "/")
 	var results []Result
 	add := func(check string, ok bool, note string) {
 		results = append(results, Result{check, ok, note})
@@ -102,6 +108,12 @@ func CheckNode(base string) ([]Result, *IdentityDoc, *Checkpoint) {
 	var cp Checkpoint
 	err = getJSON(base+id.Endpoints["checkpoint"], &cp)
 	add("checkpoint: fetch (public in every transparency mode)", err == nil, errNote(err))
+	if err == nil {
+		// The checkpoint must name the same canonical base the identity
+		// document declares — for a directory-based node that is the full
+		// directory URL, not the shared origin.
+		add("checkpoint: names the identity base", cp.Node == id.Node.Base, cp.Node)
+	}
 	if err != nil {
 		return results, &id, nil
 	}

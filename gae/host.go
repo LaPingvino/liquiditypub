@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"sync"
@@ -16,33 +17,42 @@ import (
 // Kafumu's groups are each their own CoffeeBucks node — own key, own ledger,
 // own dividend — and two groups trade only through a contact pool they chose
 // to open. Between nodes on the same host, envelopes go straight from one
-// node to the other (inproc): the full signed protocol, no HTTP. Contacts are
-// keyed by the peer's host, so every group gets one: <gid>.<groupDomain>.
+// node to the other (inproc): the full signed protocol, no HTTP. Each group
+// is a directory-based node (PROTOCOL §3): its canonical base is
+// <origin>/lp/g/<gid> — App Engine routes by path, and subdomain-per-group
+// bases would all collide on this one service. Nodes are keyed by full base.
 type Host struct {
-	groupDomain string                      // e.g. "g.kafumu.com"
-	newStore    func(id string) store.Store // where a group's state lives
-	cfg         func(gid, name string) lpnode.Config
+	origin       string                      // e.g. "https://kafumu.com" (no trailing slash)
+	legacyDomain string                      // pre-amendment subdomain domain, for state migration
+	newStore     func(id string) store.Store // where a group's state lives
+	cfg          func(gid, name string) lpnode.Config
 
 	mu    sync.RWMutex
-	nodes map[string]*lpnode.Node // by host (gid.groupDomain)
+	nodes map[string]*lpnode.Node // by canonical base
 	stop  chan struct{}
 }
 
 var gidRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,30}$`)
 
-// NewHost: groups as <gid>.<groupDomain>, stored by newStore, configured by cfg.
-func NewHost(groupDomain string, newStore func(string) store.Store, cfg func(gid, name string) lpnode.Config) *Host {
-	return &Host{groupDomain: groupDomain, newStore: newStore, cfg: cfg, nodes: map[string]*lpnode.Node{}, stop: make(chan struct{})}
+// NewHost: groups as directory-based nodes under origin, stored by
+// newStore, configured by cfg. legacyDomain names the pre-amendment
+// subdomain domain (<gid>.<legacyDomain>) whose persisted peer identities
+// Open migrates to the directory bases.
+func NewHost(origin, legacyDomain string, newStore func(string) store.Store, cfg func(gid, name string) lpnode.Config) *Host {
+	return &Host{origin: strings.TrimRight(origin, "/"), legacyDomain: legacyDomain, newStore: newStore, cfg: cfg, nodes: map[string]*lpnode.Node{}, stop: make(chan struct{})}
 }
 
-// Base is a group's base URL.
-func (h *Host) Base(gid string) string { return "https://" + gid + "." + h.groupDomain }
+// Base is a group's canonical base URL: a directory under the origin.
+func (h *Host) Base(gid string) string { return h.origin + "/lp/g/" + gid }
+
+// legacyBase is a group's pre-amendment subdomain base (migration source).
+func (h *Host) legacyBase(gid string) string { return "https://" + gid + "." + h.legacyDomain }
 
 // Group returns a running group, or nil.
 func (h *Host) Group(gid string) *lpnode.Node {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.nodes[gid+"."+h.groupDomain]
+	return h.nodes[h.Base(gid)]
 }
 
 // Groups lists the open groups' ids.
@@ -50,10 +60,31 @@ func (h *Host) Groups() []string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	out := make([]string, 0, len(h.nodes))
-	for hst := range h.nodes {
-		out = append(out, strings.TrimSuffix(hst, "."+h.groupDomain))
+	prefix := h.origin + "/lp/g/"
+	for base := range h.nodes {
+		out = append(out, strings.TrimPrefix(base, prefix))
 	}
 	return out
+}
+
+// migrateBases renames every open node's contact with a group from its
+// legacy subdomain base to its directory base (§3 migration; reserves and
+// channel history are preserved by Node.MigratePeerBase).
+func (h *Host) migrateBases() {
+	h.mu.RLock()
+	ns := make([]*lpnode.Node, 0, len(h.nodes))
+	for _, n := range h.nodes {
+		ns = append(ns, n)
+	}
+	gids := h.Groups()
+	h.mu.RUnlock()
+	for _, n := range ns {
+		for _, gid := range gids {
+			if _, err := n.MigratePeerBase(h.legacyBase(gid), h.Base(gid)); err != nil {
+				log.Printf("migrate %s -> %s on %s: %v", h.legacyBase(gid), h.Base(gid), n.Base(), err)
+			}
+		}
+	}
 }
 
 // Open starts group gid (named name), restoring it from its store if it
@@ -73,12 +104,13 @@ func (h *Host) Open(gid, name string) (*lpnode.Node, error) {
 	}
 	n.SetSender(inproc{h})
 	h.mu.Lock()
-	if old := h.nodes[n.Host()]; old != nil { // raced with another Open
+	if old := h.nodes[cfg.Base]; old != nil { // raced with another Open
 		h.mu.Unlock()
 		return old, nil
 	}
-	h.nodes[n.Host()] = n
+	h.nodes[cfg.Base] = n
 	h.mu.Unlock()
+	h.migrateBases()
 	n.Start()
 	n.StartExpirySweeper(30*time.Second, h.stop)
 	return n, nil
@@ -106,7 +138,7 @@ func (h *Host) RunUDDue() (int, error) {
 	h.mu.RUnlock()
 	for _, n := range ns {
 		if _, err := n.RunUDDue(); err != nil {
-			return 0, fmt.Errorf("%s: %w", n.Host(), err)
+			return 0, fmt.Errorf("%s: %w", n.Base(), err)
 		}
 	}
 	return len(ns), nil
@@ -122,7 +154,7 @@ func (h *Host) RunUD() (int, error) {
 	h.mu.RUnlock()
 	for _, n := range ns {
 		if _, err := n.RunUD(); err != nil {
-			return 0, fmt.Errorf("%s: %w", n.Host(), err)
+			return 0, fmt.Errorf("%s: %w", n.Base(), err)
 		}
 	}
 	return len(ns), nil
@@ -134,10 +166,8 @@ type inproc struct{ h *Host }
 func (s inproc) node(base string) (*lpnode.Node, error) {
 	s.h.mu.RLock()
 	defer s.h.mu.RUnlock()
-	for hst, n := range s.h.nodes {
-		if base == "https://"+hst || base == "https://"+hst+"/" {
-			return n, nil
-		}
+	if n := s.h.nodes[strings.TrimRight(base, "/")]; n != nil {
+		return n, nil
 	}
 	return nil, fmt.Errorf("no node %s on this host", base)
 }
@@ -161,12 +191,12 @@ func (s inproc) FetchIdentity(peerBase string) (map[string]any, error) {
 	return n.IdentityDoc(), nil
 }
 
-func (s inproc) FetchOutbox(peerBase, myHost string) ([]map[string]any, error) {
+func (s inproc) FetchOutbox(peerBase, myToken string) ([]map[string]any, error) {
 	n, err := s.node(peerBase)
 	if err != nil {
 		return nil, err
 	}
-	return n.OutboxFor(myHost), nil
+	return n.OutboxFor(myToken), nil
 }
 
 func (s inproc) FetchCheckpoint(peerBase string) (map[string]any, error) {
@@ -202,7 +232,7 @@ func (h *Host) Remove(gid string) error {
 		}
 	}
 	h.mu.Lock()
-	delete(h.nodes, gid+"."+h.groupDomain)
+	delete(h.nodes, h.Base(gid))
 	h.mu.Unlock()
 	return nil
 }

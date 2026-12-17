@@ -19,8 +19,12 @@ the ledger. The admin token is made on first start and kept in `LPConfig`.
 Tests against the emulator: `DATASTORE_EMULATOR_HOST=localhost:8432 go test ./gae/`.
 
 **Groups** (host.go, admin.go): Kafumu's groups are each their own node on this
-host (`https://<gid>.g.kafumu.com`, stored as `g-<gid>`, registered in `LPGroup`
-and opened at start); between them envelopes go in process. `/cron/ud` pays the
+host — directory-based nodes (PROTOCOL §3) whose canonical base is
+`https://kafumu.com/lp/g/<gid>` (stored as `g-<gid>`, registered in `LPGroup`
+and opened at start); between them envelopes go in process. (Groups were
+originally identified by `https://<gid>.g.kafumu.com` subdomains; Open
+migrates persisted contacts from those bases to the directory bases,
+preserving reserves and channel history.) `/cron/ud` pays the
 dividend in the main node and every group. Public reads per group at
 `/lp/g/<gid>/…`. The admin API Kafumu calls (Bearer token from `LPConfig`):
 `POST /lp/admin/group {gid,name}`, `POST /lp/admin/member {gid,member}`,

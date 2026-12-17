@@ -46,7 +46,7 @@ func Handler(n *lpnode.Node) http.Handler {
 		writeJSON(w, http.StatusOK, n.Checkpoint())
 	})
 
-	// Outbox: /lp/outbox/{peer-host}.json (§5.1).
+	// Outbox: /lp/outbox/{peer-token}.json (§5.1).
 	mux.HandleFunc("/lp/outbox/", func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/lp/outbox/")
 		name = strings.TrimSuffix(name, ".json")

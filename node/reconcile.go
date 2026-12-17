@@ -35,7 +35,7 @@ func (n *Node) ReconcilePeer(peerBase string) (ReconcileResult, error) {
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	c := n.contactByHost[host(peerBase)]
+	c := n.contactByBase[normBase(peerBase)]
 	if c == nil {
 		return ReconcileResult{Peer: peerBase}, nil
 	}
@@ -52,7 +52,7 @@ func (n *Node) ReconcilePeer(peerBase string) (ReconcileResult, error) {
 		// last_seq_processed for us is the high-water mark of our channel it
 		// has durably processed.
 		lastProc, _ := asInt(m["last_seq_processed"])
-		pruned := n.pruneOutboxLocked(c.PeerHost, lastProc)
+		pruned := n.pruneOutboxLocked(c.peerToken(), lastProc)
 
 		// Compare the peer's checkpoint against our root at the *same* op_seq.
 		// A mismatch means a different operation was committed at that index on
@@ -79,13 +79,14 @@ func (n *Node) ReconcilePeer(peerBase string) (ReconcileResult, error) {
 	return ReconcileResult{Peer: peerBase}, nil
 }
 
-// pruneOutboxLocked drops outbox envelopes to peerHost whose seq is at or below
-// upto (already acknowledged). Caller holds n.mu. Returns how many were removed.
-func (n *Node) pruneOutboxLocked(peerHost string, upto int64) int {
+// pruneOutboxLocked drops outbox envelopes to the peer named by peerTok
+// whose seq is at or below upto (already acknowledged). Caller holds n.mu.
+// Returns how many were removed.
+func (n *Node) pruneOutboxLocked(peerTok string, upto int64) int {
 	if upto <= 0 {
 		return 0
 	}
-	src := n.outbox[peerHost]
+	src := n.outbox[peerTok]
 	if len(src) == 0 {
 		return 0
 	}
@@ -98,7 +99,7 @@ func (n *Node) pruneOutboxLocked(peerHost string, upto int64) int {
 		}
 		kept = append(kept, e)
 	}
-	n.outbox[peerHost] = kept
+	n.outbox[peerTok] = kept
 	return removed
 }
 

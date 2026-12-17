@@ -48,9 +48,9 @@ type Sender interface {
 	Deliver(peerBase string, envelope map[string]any) error
 	// FetchIdentity retrieves and returns a peer's identity document (§3).
 	FetchIdentity(peerBase string) (map[string]any, error)
-	// FetchOutbox retrieves the envelopes a peer has addressed to myHost,
-	// ordered by seq (§5.1, the mandatory pull baseline).
-	FetchOutbox(peerBase, myHost string) ([]map[string]any, error)
+	// FetchOutbox retrieves the envelopes a peer has addressed to myToken
+	// (my §5.1 peer token), ordered by seq (§5.1, the mandatory pull baseline).
+	FetchOutbox(peerBase, myToken string) ([]map[string]any, error)
 	// FetchCheckpoint retrieves a peer's signed checkpoint (§8.3), used for
 	// channel-root/op_seq reconciliation.
 	FetchCheckpoint(peerBase string) (map[string]any, error)
@@ -73,18 +73,20 @@ type Node struct {
 	members map[string]*Member // local name -> member
 
 	contacts      map[string]*Contact // contact_id -> contact
-	contactByHost map[string]*Contact // peer host -> contact
+	contactByBase map[string]*Contact // peer canonical base -> contact
 
 	transfers map[string]*Transfer // transfer_id -> transfer
 
-	// Per-channel envelope bookkeeping (§4). Keyed by the *other* host.
-	outSeq   map[string]int64             // my next outgoing seq to a peer (last used)
-	inState  map[string]*channelInbound   // validation state for peer -> me
+	// Per-channel envelope bookkeeping (§4). Keyed by the peer's full
+	// canonical base — never by host, which directory-based peers share.
+	outSeq   map[string]int64             // peer base -> my next outgoing seq (last used)
+	inState  map[string]*channelInbound   // peer base -> validation state for peer -> me
 	peerKeys map[string]ed25519.PublicKey // fully-qualified key id -> public key
 
-	// Per-peer outbox: ordered envelopes addressed to that peer (§5.1).
-	outbox map[string][]map[string]any // peer host -> envelopes
-	pushed map[string]int64            // peer host -> highest seq successfully pushed
+	// Per-peer outbox: ordered envelopes addressed to that peer (§5.1),
+	// keyed by the peer's §5.1 token (its outbox filename on our server).
+	outbox map[string][]map[string]any // peer token -> envelopes
+	pushed map[string]int64            // peer token -> highest seq successfully pushed
 
 	currentUD int64  // last published standard-weight dividend
 	lastUD    string // the nominal time (RFC 3339) of the last period RunUDDue issued; "" none yet
@@ -129,7 +131,7 @@ func NewNode(cfg Config) (*Node, error) {
 		led:           ledger.New(),
 		members:       map[string]*Member{},
 		contacts:      map[string]*Contact{},
-		contactByHost: map[string]*Contact{},
+		contactByBase: map[string]*Contact{},
 		transfers:     map[string]*Transfer{},
 		outSeq:        map[string]int64{},
 		inState:       map[string]*channelInbound{},

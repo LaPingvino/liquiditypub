@@ -19,10 +19,10 @@ import (
 // The delta is applied to our ledger only after the peer accepts.
 func (n *Node) AdjustReserve(peerBase string, delta int64, memo string) (string, error) {
 	n.mu.Lock()
-	c := n.contactByHost[host(peerBase)]
+	c := n.contactByBase[normBase(peerBase)]
 	if c == nil || !c.Active || c.Closed {
 		n.mu.Unlock()
-		return "", fmt.Errorf("no active contact with %s", host(peerBase))
+		return "", fmt.Errorf("no active contact with %s", peerBase)
 	}
 	if c.Diverged {
 		n.mu.Unlock()
@@ -66,7 +66,7 @@ func (n *Node) handleReserveAdjust(env map[string]any) map[string]any {
 	if !ok {
 		return n.errorReply(env, "malformed", "missing payload")
 	}
-	c := n.contactByHost[host(envStr(env, "from"))]
+	c := n.contactByBase[envStr(env, "from")]
 	if c == nil || !c.Active || c.Closed {
 		return n.errorReply(env, "unknown-contact", "no active contact")
 	}
@@ -117,7 +117,7 @@ func (n *Node) handleReserveAccept(env map[string]any) map[string]any {
 	if !ok {
 		return n.errorReply(env, "malformed", "missing payload")
 	}
-	c := n.contactByHost[host(envStr(env, "from"))]
+	c := n.contactByBase[envStr(env, "from")]
 	if c == nil {
 		return n.errorReply(env, "unknown-contact", "no contact")
 	}
@@ -132,7 +132,7 @@ func (n *Node) handleReserveAccept(env map[string]any) map[string]any {
 		Ref:     adjustID,
 		Created: n.clock().Format(time.RFC3339),
 		Entries: []ledger.Entry{
-			{Account: ledger.NodeWalletPrefix + c.PeerHost, Amount: delta},
+			{Account: ledger.NodeWalletPrefix + c.peerToken(), Amount: delta},
 			{Account: ledger.AcctTreasury, Amount: -delta},
 		},
 	}); err != nil {
