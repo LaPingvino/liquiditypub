@@ -158,6 +158,55 @@ func (h *Host) Link(a, b string, seed int64) error {
 	}
 }
 
+// LinkWeak opens a WEAK contact pool between two groups: the pool is
+// seeded with seed on BOTH sides (the responder approves with the
+// proposer's seed, not its standing manual seed — UD parity), so at the
+// weak seed the contact classifies weak on both sides and the node's
+// caps bind both ways until each group promotes it. seed <= 0 uses the
+// proposer's weak-seed threshold. A one-off payment passes its own
+// sized seed (max(10 K$, 10x the payment)) through the same path: the
+// pool is still small, still temporary, and closed right after.
+func (h *Host) LinkWeak(a, b string, seed int64) error {
+	na, nb := h.Group(a), h.Group(b)
+	if na == nil || nb == nil {
+		return fmt.Errorf("link %s-%s: both groups must be open", a, b)
+	}
+	if seed <= 0 {
+		seed = na.WeakSeedThreshold()
+	}
+	cid, err := na.OpenContact(h.Base(b), seed, "weak link on Kafumu")
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if na.ContactActive(h.Base(b)) {
+			return nil // auto-accept policy: already through
+		}
+		for _, p := range nb.PendingProposals() {
+			if p.ID == cid {
+				return nb.ApproveProposalWithSeed(cid, seed)
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("link %s-%s: the proposal never reached %s", a, b, b)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Promote lifts the weak caps on one group's side of a contact with a
+// peer (the group's vote, taken in Kafumu, lands here). The other side
+// promotes by its own decision, and a reserve top-up is a separate
+// adjust — promotion itself moves no money.
+func (h *Host) Promote(gid, peerBase string) error {
+	n := h.Group(gid)
+	if n == nil {
+		return fmt.Errorf("no group %q", gid)
+	}
+	return n.PromoteContact(peerBase)
+}
+
 // UnlinkWithReturn closes the contact between two groups WITH both
 // reserves returned (the node's consent unlink, PROTOCOL §6.4): each
 // group's treasury gets its current reserve back, then the contact

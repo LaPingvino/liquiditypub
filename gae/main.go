@@ -17,6 +17,9 @@
 //	LP_MANUAL_SEED         root responder seed when approving by hand
 //	LP_ADJUST_POLICY       root adjust policy: auto | manual (manual holds
 //	                       inbound reserve withdrawals for the operator)
+//	LP_WEAK_SEED           weak-seed threshold in micro-units (root and
+//	                       groups): contacts seeded at or below it are
+//	                       weak until promoted; unset = the node's 5 K$
 //	PORT         set by App Engine
 package main
 
@@ -82,6 +85,7 @@ func main() {
 		AutoAcceptMaxSeed: envInt("LP_AUTO_ACCEPT_MAX_SEED", 0),
 		ManualSeed:        envInt("LP_MANUAL_SEED", 0),
 		AdjustPolicy:      env("LP_ADJUST_POLICY", ""),
+		WeakSeedThreshold: envInt("LP_WEAK_SEED", 0),
 	}
 	// Kafumu's groups (VISION §4): each its own K$ node on this host.
 	groupCfg := func(gid, name string) lpnode.Config {
@@ -100,6 +104,9 @@ func main() {
 		// unlink-with-return) carry the members' consent with them — a
 		// closing's own drains are pre-approved by the node itself.
 		c.AdjustPolicy = "manual"
+		// Weak links: the same threshold as the root (LP_WEAK_SEED,
+		// defaulting to the node's 5 K$ in Config).
+		c.WeakSeedThreshold = envInt("LP_WEAK_SEED", 0)
 		return c
 	}
 	ctx := context.Background()

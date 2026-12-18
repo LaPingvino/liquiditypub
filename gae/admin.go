@@ -174,6 +174,15 @@ func adminAPI(h *Host, root *lpnode.Node, db *datastore.Client, token string) ht
 			"op_seq":              cv.OpSeq,
 			"my_reserve_of_peer":  cv.MyReserveOfPeer,
 			"peer_reserve_of_me":  cv.PeerReserveOfMe,
+			// Weak-link state (node policy, §6.2 note): whether the caps
+			// bind on this side, the net inflow against its cap, and the
+			// distinct foreign payers a promotion vote can look at.
+			"weak":                    cv.Weak,
+			"promoted":                cv.Promoted,
+			"net_inflow":              cv.NetInflow,
+			"weak_net_cap":            cv.WeakNetCap,
+			"weak_pay_cap":            cv.WeakPayCap,
+			"distinct_foreign_payers": cv.DistinctForeignPayers,
 		}
 		if strings.HasPrefix(cv.PeerBase, h.origin+"/lp/g/") {
 			gid := strings.TrimPrefix(cv.PeerBase, h.origin+"/lp/g/")
@@ -400,6 +409,110 @@ func adminAPI(h *Host, root *lpnode.Node, db *datastore.Client, token string) ht
 			return nil, err
 		}
 		return map[string]string{"contact_id": id}, nil
+	}))
+	// POST {gid?, peer_base?, peer_gid?, seed?}: open a WEAK contact —
+	// seeded at the node's weak seed unless seed says otherwise (a
+	// one-off payment sizes its pool: max(10 K$, 10x the payment)).
+	// peer_gid links two groups on this host weakly: both sides at the
+	// same seed (Host.LinkWeak), so the caps bind both ways. peer_base
+	// proposes to any node; the peer's own seed is its own policy.
+	mux.HandleFunc("POST /lp/admin/link-weak", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Gid      string `json:"gid"`
+			PeerBase string `json:"peer_base"`
+			PeerGid  string `json:"peer_gid"`
+			Seed     int64  `json:"seed"`
+		}
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		if in.PeerGid != "" {
+			if in.Gid == "" {
+				return nil, fmt.Errorf("peer_gid needs a gid")
+			}
+			return map[string]bool{"ok": true}, h.LinkWeak(in.Gid, in.PeerGid, in.Seed)
+		}
+		n, err := nodeFor(in.Gid)
+		if err != nil {
+			return nil, err
+		}
+		seed := in.Seed
+		if seed <= 0 {
+			seed = n.WeakSeedThreshold()
+		}
+		id, err := n.OpenContact(in.PeerBase, seed, "weak link")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"contact_id": id}, nil
+	}))
+	// POST {gid?, peer_base}: promote a contact — lift its weak caps on
+	// this node's side, for good. Moves no money (a reserve top-up is a
+	// separate adjust).
+	mux.HandleFunc("POST /lp/admin/promote", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Gid      string `json:"gid"`
+			PeerBase string `json:"peer_base"`
+		}
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		if in.Gid != "" {
+			return map[string]bool{"ok": true}, h.Promote(in.Gid, in.PeerBase)
+		}
+		n, err := nodeFor(in.Gid)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, n.PromoteContact(in.PeerBase)
+	}))
+	// POST {gid?, peer_base, delta, memo?}: propose a reserve adjustment
+	// (§8.4) — a top-up (the usual companion of a promotion) or a
+	// withdrawal. The peer's answer follows its own adjust policy.
+	mux.HandleFunc("POST /lp/admin/adjust", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Gid      string `json:"gid"`
+			PeerBase string `json:"peer_base"`
+			Delta    int64  `json:"delta"`
+			Memo     string `json:"memo"`
+		}
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		n, err := nodeFor(in.Gid)
+		if err != nil {
+			return nil, err
+		}
+		id, err := n.AdjustReserve(in.PeerBase, in.Delta, in.Memo)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"adjust_id": id}, nil
+	}))
+	// POST {gid, peer_base, from, to, amount}: pay a member of an
+	// EXTERNAL node across the group's contact with it, priced by the
+	// pool. `to` is the member's full address at their node
+	// (name@their-host) — the peer's node checks it is theirs.
+	mux.HandleFunc("POST /lp/admin/transfer-peer", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Gid      string `json:"gid"`
+			PeerBase string `json:"peer_base"`
+			From     string `json:"from"`
+			To       string `json:"to"`
+			Amount   int64  `json:"amount"`
+		}
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		a, err := group(in.Gid)
+		if err != nil {
+			return nil, err
+		}
+		id, err := a.StartTransfer(in.PeerBase, in.From+"@"+a.Host(), in.To, in.Amount, "")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"id": id}, nil
 	}))
 	// GET ?gid=: everything held for a decision (policies "manual"), one
 	// list, told apart by kind: "contact" proposals (a new contact asking

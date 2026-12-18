@@ -72,3 +72,22 @@ approve/refuse endpoints take `{gid?,adjust_id}` instead of `contact_id`.
 Internal adjusts are not held in practice: the flows that produce them
 (links, the combined unlink) carry the consent with them, and a closing's
 own drains are pre-approved by the node itself.
+
+**Weak links + one-off payments** (2026-12-18): a contact seeded at or
+below the weak threshold (`LP_WEAK_SEED`, default 5 K$; root and groups)
+is weak until promoted — per-payment cap 10% of the reserve, lifetime
+net-inflow cap 25% of the seed, enforced by the node on its own side
+(PROTOCOL §6.2 note). `GET /lp/admin/contacts` carries the weak state
+(`weak`, `promoted`, `net_inflow`, `weak_net_cap`, `weak_pay_cap`,
+`distinct_foreign_payers`). Endpoints: `POST /lp/admin/link-weak
+{gid?,peer_base?,peer_gid?,seed?}` (peer_gid links two groups on this
+host weakly, both sides at the same seed; peer_base proposes to any
+node at the weak seed unless seed sizes the pool — a one-off payment
+passes max(10 K$, 10x the payment)), `POST /lp/admin/promote
+{gid?,peer_base}` (lifts the caps on this side; moves no money),
+`POST /lp/admin/adjust {gid?,peer_base,delta,memo?}` (a reserve
+adjustment — the top-up that companions a promotion), and
+`POST /lp/admin/transfer-peer {gid,peer_base,from,to,amount}` (pay a
+member of an external node; `to` is their full address there). Kafumu's
+pay-without-a-link is a flow over these: link-weak, transfer, and
+unlink-return the moment the payment settles.

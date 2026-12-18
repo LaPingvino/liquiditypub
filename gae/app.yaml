@@ -18,3 +18,7 @@ env_variables:
   # The root node's adjust policy: inbound reserve withdrawals wait
   # for the operator's decision too (admin API proposals surface).
   LP_ADJUST_POLICY: "manual"
+  # Weak links: contacts seeded at or below 5 K$ (root and groups) are
+  # weak — capped per payment and in lifetime net inflow — until
+  # promoted (PROTOCOL §6.2 note).
+  LP_WEAK_SEED: "5000000"
