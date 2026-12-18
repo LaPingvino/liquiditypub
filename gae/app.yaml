@@ -11,3 +11,7 @@ env_variables:
   LP_NAME: "CoffeeBucks"
   LP_CURRENCY: "CoffeeBucks"
   LP_SYMBOL: "K$"
+  # The root node's contact policy: outside proposals wait for the
+  # operator's decision (admin API); approval seeds 100 K$.
+  LP_CONTACT_POLICY: "manual"
+  LP_MANUAL_SEED: "100000000"

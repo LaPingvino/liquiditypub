@@ -10,6 +10,7 @@ import (
 
 	"github.com/LaPingvino/liquiditypub/conformance"
 	lpnode "github.com/LaPingvino/liquiditypub/node"
+	"github.com/LaPingvino/liquiditypub/node/fed"
 	"github.com/LaPingvino/liquiditypub/node/store"
 )
 
@@ -102,7 +103,7 @@ func (h *Host) Open(gid, name string) (*lpnode.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	n.SetSender(inproc{h})
+	n.SetSender(dualSender{h: h, http: fed.New()})
 	h.mu.Lock()
 	if old := h.nodes[cfg.Base]; old != nil { // raced with another Open
 		h.mu.Unlock()
@@ -113,19 +114,48 @@ func (h *Host) Open(gid, name string) (*lpnode.Node, error) {
 	h.migrateBases()
 	n.Start()
 	n.StartExpirySweeper(30*time.Second, h.stop)
+	// Federation housekeeping for every group: PollAll is a no-op for a
+	// node without contacts, and with contacts it is the pull baseline
+	// (§5.1) plus checkpoint reconciliation — for co-hosted peers it runs
+	// in-process, for external peers over HTTP. The key refresher keeps a
+	// peer's revoked key from staying valid here (§3, §13).
+	n.StartPulling(5*time.Minute, h.stop)
+	n.StartKeyRefresher(5*time.Minute, h.stop)
 	return n, nil
 }
 
 // Link opens a contact pool between two groups, a's seed in a's currency;
 // b accepts with its configured seed (both a hundred dividends by default:
-// UD parity, DESIGN §5 — the price floats from there).
+// UD parity, DESIGN §5 — the price floats from there). Groups run a manual
+// contact policy for the outside world; a Kafumu link is different — the
+// humans asked for it in the app (a member of both groups), and that ask IS
+// the approval. So when the proposal lands on b as a held proposal, Link
+// approves it on the spot, and the flow is exactly what it was under
+// auto-accept.
 func (h *Host) Link(a, b string, seed int64) error {
 	na, nb := h.Group(a), h.Group(b)
 	if na == nil || nb == nil {
 		return fmt.Errorf("link %s-%s: both groups must be open", a, b)
 	}
-	_, err := na.OpenContact(h.Base(b), seed, "linked on Kafumu")
-	return err
+	cid, err := na.OpenContact(h.Base(b), seed, "linked on Kafumu")
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if na.ContactActive(h.Base(b)) {
+			return nil // auto-accept policy: already through
+		}
+		for _, p := range nb.PendingProposals() {
+			if p.ID == cid {
+				return nb.ApproveProposal(cid)
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("link %s-%s: the proposal never reached %s", a, b, b)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // RunUDDue issues the due dividend periods in every open group.
@@ -158,6 +188,49 @@ func (h *Host) RunUD() (int, error) {
 		}
 	}
 	return len(ns), nil
+}
+
+// dualSender routes an envelope by destination: a base hosted here is
+// delivered in-process (the full signed protocol, no HTTP); anything else
+// goes over the real HTTP federation transport. A group node therefore
+// speaks to the outside world exactly like a standalone node, while
+// co-hosted traffic keeps the in-process fast path.
+type dualSender struct {
+	h    *Host
+	http lpnode.Sender
+}
+
+func (s dualSender) local(base string) (*lpnode.Node, bool) {
+	n, err := inproc{s.h}.node(base)
+	return n, err == nil
+}
+
+func (s dualSender) Deliver(peerBase string, env map[string]any) error {
+	if _, ok := s.local(peerBase); ok {
+		return inproc{s.h}.Deliver(peerBase, env)
+	}
+	return s.http.Deliver(peerBase, env)
+}
+
+func (s dualSender) FetchIdentity(peerBase string) (map[string]any, error) {
+	if n, ok := s.local(peerBase); ok {
+		return n.IdentityDoc(), nil
+	}
+	return s.http.FetchIdentity(peerBase)
+}
+
+func (s dualSender) FetchOutbox(peerBase, myToken string) ([]map[string]any, error) {
+	if n, ok := s.local(peerBase); ok {
+		return n.OutboxFor(myToken), nil
+	}
+	return s.http.FetchOutbox(peerBase, myToken)
+}
+
+func (s dualSender) FetchCheckpoint(peerBase string) (map[string]any, error) {
+	if n, ok := s.local(peerBase); ok {
+		return n.Checkpoint(), nil
+	}
+	return s.http.FetchCheckpoint(peerBase)
 }
 
 // inproc delivers between nodes on this host (lpnode.Sender).

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	lpnode "github.com/LaPingvino/liquiditypub/node"
 	"github.com/LaPingvino/liquiditypub/node/ledger"
 	"github.com/LaPingvino/liquiditypub/node/store"
 )
@@ -15,8 +16,13 @@ import (
 // members, dividend, pay inside, link, pay across; public reads per group.
 func TestAdminAPI(t *testing.T) {
 	h := NewHost("https://kafumu.test", "g.kafumu.test", func(string) store.Store { return store.Nop{} }, groupCfg)
+	root, err := lpnode.NewNode(lpnode.Config{Base: "https://kafumu.test", Name: "Root", CurrencyName: "CoffeeBucks", CurrencySymbol: "K$",
+		CPeriodPpm: 274, UDPeriod: "P1D", GenesisUD: 1_000_000, Transparency: "pseudonymous"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
-	mux.Handle("/lp/admin/", adminAPI(h, nil, "tok"))
+	mux.Handle("/lp/admin/", adminAPI(h, root, nil, "tok"))
 	mux.Handle("/lp/g/", groupReads(h))
 	srv := httptest.NewServer(mux)
 	defer srv.Close()

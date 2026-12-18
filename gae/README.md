@@ -34,3 +34,23 @@ dividend in the main node and every group. Public reads per group at
 (what the payee gets, priced by the pool now), `POST /lp/admin/leave {gid,member,mode,to?}`
 (destroy|redistribute|give|keep), `POST /lp/admin/move {from_gid,member,to_gid,to}` (whole balance
 through the pool to your account there, settled, then leave).
+
+**Node-to-node bureaucracy** (2026-12-18): groups federate with the outside
+world, not just each other. A group's sender is dual — in process for bases
+on this host, real HTTP federation otherwise — every group polls its peers
+(5 min; a no-op without contacts) and refreshes peer keys, and a group's
+public surface takes `POST /lp/g/<gid>/lp/inbox` (signed envelopes only;
+everything else stays GET-only). Contact policy: groups hold outside
+proposals for a human decision (`manual`, seed 100 K$ when approved);
+Kafumu's internal links are approved by the ask itself (Host.Link). The
+root node's policy is the operator's, from the environment
+(`LP_CONTACT_POLICY`, `LP_AUTO_ACCEPT_SEED`, `LP_AUTO_ACCEPT_MAX_SEED`,
+`LP_MANUAL_SEED`; unset = refuse, as before). Operator endpoints (a `gid`
+addresses a group; no `gid` addresses the root node):
+`GET /lp/admin/contacts?gid=` (every contact with both reserves),
+`POST /lp/admin/unlink {gid?,peer_base}` (refused while an operation is in
+flight; closing settles nothing — each side keeps its reserve),
+`POST /lp/admin/contact/open {gid?,peer_base,seed}`,
+`GET /lp/admin/proposals?gid=`, `POST /lp/admin/proposals/approve {gid?,contact_id}`,
+`POST /lp/admin/proposals/refuse {gid?,contact_id,note?}`, and
+`GET /lp/admin/export?gid=` (the node's full snapshot — its exit insurance).

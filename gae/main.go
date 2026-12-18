@@ -11,6 +11,10 @@
 //	LP_CURRENCY  currency name (CoffeeBucks)
 //	LP_SYMBOL    currency symbol (K$)
 //	LP_NODE_ID   the node's id in Datastore (coffeebucks)
+//	LP_CONTACT_POLICY      root contact policy: refuse | auto | manual
+//	LP_AUTO_ACCEPT_SEED    root responder seed under "auto" (micro-units)
+//	LP_AUTO_ACCEPT_MAX_SEED  cap on a proposer's seed under "auto"
+//	LP_MANUAL_SEED         root responder seed when approving by hand
 //	PORT         set by App Engine
 package main
 
@@ -21,6 +25,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"cloud.google.com/go/datastore"
@@ -35,6 +40,20 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// envInt reads an integer (micro-unit amounts, policy knobs) from the
+// environment; a malformed value is a startup error, never a silent zero.
+func envInt(k string, def int64) int64 {
+	v := os.Getenv(k)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		log.Fatalf("%s=%q: %v", k, v, err)
+	}
+	return n
 }
 
 func main() {
@@ -54,6 +73,12 @@ func main() {
 		GenesisUD:    1_000_000 / 24,
 		BatchUD:      true,
 		Transparency: "pseudonymous",
+		// The root node's contact policy is the operator's, from the
+		// environment; unset, it refuses proposals, as it always has.
+		ContactPolicy:     env("LP_CONTACT_POLICY", ""),
+		AutoAcceptSeed:    envInt("LP_AUTO_ACCEPT_SEED", 0),
+		AutoAcceptMaxSeed: envInt("LP_AUTO_ACCEPT_MAX_SEED", 0),
+		ManualSeed:        envInt("LP_MANUAL_SEED", 0),
 	}
 	// Kafumu's groups (VISION §4): each its own K$ node on this host.
 	groupCfg := func(gid, name string) lpnode.Config {
@@ -61,6 +86,11 @@ func main() {
 		c.Name, c.Description = name, name+": a CoffeeBucks group on Kafumu"
 		c.CurrencyName = "CoffeeBucks " + name
 		c.AutoAcceptSeed = 100 * 1_000_000 // a link is seeded with a hundred days of dividend a side (100 K$): UD parity
+		// A group's outside proposals wait for a human (the group's own
+		// people, in the Kafumu UI); Kafumu's internal links are approved
+		// by the ask itself — see Host.Link.
+		c.ContactPolicy = "manual"
+		c.ManualSeed = 100 * 1_000_000
 		return c
 	}
 	ctx := context.Background()
@@ -96,6 +126,9 @@ func main() {
 	n.Start()
 	n.StartExpirySweeper(30*time.Second, make(chan struct{}))
 	n.StartKeyRefresher(5*time.Minute, make(chan struct{}))
+	// The root pulls too (§5.1): push alone would leave a contact whose
+	// peer only publishes an outbox permanently unreconciled.
+	n.StartPulling(5*time.Minute, make(chan struct{}))
 	if db != nil {
 		if err := openGroups(ctx, db, h); err != nil {
 			log.Fatal(err)
@@ -136,7 +169,7 @@ func main() {
 		log.Printf("ud: %d periods caught up; %d groups", issued, groups)
 		w.Write([]byte("ok\n"))
 	})
-	mux.Handle("/lp/admin/", adminAPI(h, db, cfg.AdminToken))
+	mux.Handle("/lp/admin/", adminAPI(h, n, db, cfg.AdminToken))
 	mux.Handle("/lp/g/", corsPublic(groupReads(h)))
 	mux.Handle("/", corsPublic(httpapi.Handler(n)))
 	log.Fatal(http.ListenAndServe(addr, settleFirst(n, h, mux)))

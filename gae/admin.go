@@ -123,7 +123,7 @@ func openGroups(ctx context.Context, db *datastore.Client, h *Host) error {
 // goes through Kafumu, which knows who is signed in; this side only checks
 // the token. db is nil when running without Datastore (groups then live in
 // memory only).
-func adminAPI(h *Host, db *datastore.Client, token string) http.Handler {
+func adminAPI(h *Host, root *lpnode.Node, db *datastore.Client, token string) http.Handler {
 	mux := http.NewServeMux()
 	auth := func(f func(w http.ResponseWriter, r *http.Request) (any, error)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +148,39 @@ func adminAPI(h *Host, db *datastore.Client, token string) http.Handler {
 			return n, nil
 		}
 		return nil, fmt.Errorf("no group %q", gid)
+	}
+	// nodeFor resolves the node an operator call addresses: no gid (or the
+	// root's own) means the host's root node; a gid means that group.
+	nodeFor := func(gid string) (*lpnode.Node, error) {
+		if gid == "" {
+			if root == nil {
+				return nil, fmt.Errorf("no root node on this host")
+			}
+			return root, nil
+		}
+		return group(gid)
+	}
+	// contactJSON renders one contact for operator surfaces, naming the
+	// peer group when the peer is a group on this host.
+	contactJSON := func(cv lpnode.ContactView) map[string]any {
+		out := map[string]any{
+			"peer_base":          cv.PeerBase,
+			"contact_id":         cv.ID,
+			"active":             cv.Active,
+			"closed":             cv.Closed,
+			"busy":               cv.Busy,
+			"diverged":           cv.Diverged,
+			"op_seq":             cv.OpSeq,
+			"my_reserve_of_peer": cv.MyReserveOfPeer,
+			"peer_reserve_of_me": cv.PeerReserveOfMe,
+		}
+		if strings.HasPrefix(cv.PeerBase, h.origin+"/lp/g/") {
+			gid := strings.TrimPrefix(cv.PeerBase, h.origin+"/lp/g/")
+			out["gid"] = gid
+			out["name"] = nodeName(h.Group(gid))
+			out["internal"] = true
+		}
+		return out
 	}
 	body := func(r *http.Request, v any) error {
 		return json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(v)
@@ -280,6 +313,126 @@ func adminAPI(h *Host, db *datastore.Client, token string) http.Handler {
 			}
 		}
 		return out, nil
+	}))
+	// GET ?gid=: every contact of a node (the root when gid is empty) —
+	// internal groups and external nodes alike, open and closed, with the
+	// reserves on both sides. The operator's view of the contact surface.
+	mux.HandleFunc("GET /lp/admin/contacts", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		n, err := nodeFor(r.FormValue("gid"))
+		if err != nil {
+			return nil, err
+		}
+		out := []map[string]any{}
+		for _, cv := range n.Contacts() {
+			out = append(out, contactJSON(cv))
+		}
+		return out, nil
+	}))
+	// POST {gid?, peer_base}: unlink — close the contact with a peer. The
+	// node refuses while an operation is in flight. Closing settles nothing:
+	// each side keeps the reserve it holds; the peer is told (contact.close).
+	mux.HandleFunc("POST /lp/admin/unlink", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Gid      string `json:"gid"`
+			PeerBase string `json:"peer_base"`
+		}
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		n, err := nodeFor(in.Gid)
+		if err != nil {
+			return nil, err
+		}
+		if err := n.UnlinkContact(in.PeerBase, "unlinked by the operator"); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+	}))
+	// POST {gid?, peer_base, seed}: open a contact to any node, internal or
+	// external — the operator surface OpenContact never had on this host.
+	mux.HandleFunc("POST /lp/admin/contact/open", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Gid      string `json:"gid"`
+			PeerBase string `json:"peer_base"`
+			Seed     int64  `json:"seed"`
+		}
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		n, err := nodeFor(in.Gid)
+		if err != nil {
+			return nil, err
+		}
+		id, err := n.OpenContact(in.PeerBase, in.Seed, "opened by the operator")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"contact_id": id}, nil
+	}))
+	// GET ?gid=: contact proposals held for a decision (policy "manual").
+	mux.HandleFunc("GET /lp/admin/proposals", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		n, err := nodeFor(r.FormValue("gid"))
+		if err != nil {
+			return nil, err
+		}
+		out := []map[string]any{}
+		for _, p := range n.PendingProposals() {
+			out = append(out, map[string]any{
+				"contact_id": p.ID, "from_base": p.FromBase, "proposer_seed": p.ProposerSeed,
+				"note": p.Note, "received": p.Received,
+			})
+		}
+		return out, nil
+	}))
+	// POST {gid?, contact_id}: approve a held proposal (the node's
+	// configured manual seed is our side of the pool).
+	mux.HandleFunc("POST /lp/admin/proposals/approve", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Gid       string `json:"gid"`
+			ContactID string `json:"contact_id"`
+		}
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		n, err := nodeFor(in.Gid)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, n.ApproveProposal(in.ContactID)
+	}))
+	// POST {gid?, contact_id, note?}: refuse a held proposal.
+	mux.HandleFunc("POST /lp/admin/proposals/refuse", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Gid       string `json:"gid"`
+			ContactID string `json:"contact_id"`
+			Note      string `json:"note"`
+		}
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		n, err := nodeFor(in.Gid)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, n.RefuseProposal(in.ContactID, in.Note)
+	}))
+	// GET ?gid=: download the node's full snapshot — its exit insurance.
+	// Restored under any base, this IS the node: ledger, keys, contacts.
+	mux.HandleFunc("GET /lp/admin/export", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		n, err := nodeFor(r.FormValue("gid"))
+		if err != nil {
+			return nil, err
+		}
+		data, err := n.Snapshot()
+		if err != nil {
+			return nil, err
+		}
+		name := "node"
+		if gid := r.FormValue("gid"); gid != "" {
+			name = gid
+		}
+		w.Header().Set("Content-Disposition", "attachment; filename=\"lpnode-"+name+".json\"")
+		return json.RawMessage(data), nil
 	}))
 	// GET ?from_gid=&to_gid=&amount=: what the payee would get for amount,
 	// priced by the pool between the two groups right now (PROTOCOL §6.2).
@@ -417,14 +570,18 @@ func nodeName(n *lpnode.Node) string {
 	return ""
 }
 
-// groupReads serves a group's public documents at /lp/g/<gid>/… (identity,
-// checkpoint, log per its transparency): the same surface as any node.
+// groupReads serves a group's public surface at /lp/g/<gid>/…: documents
+// (identity, checkpoint, log per its transparency) by GET, as for any node —
+// plus the one write the federation needs, POST …/lp/inbox, so an external
+// node can push signed envelopes to the group. Everything else stays
+// GET-only, and the inbox is the node's own signed-envelope surface: an
+// unsigned or malformed POST gets the protocol's verdict, never a free pass.
 func groupReads(h *Host) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/lp/g/")
 		gid, path, _ := strings.Cut(rest, "/")
 		n := h.Group(gid)
-		if n == nil || r.Method != http.MethodGet {
+		if n == nil || (r.Method != http.MethodGet && !(r.Method == http.MethodPost && path == "lp/inbox")) {
 			http.NotFound(w, r)
 			return
 		}
