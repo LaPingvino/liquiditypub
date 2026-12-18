@@ -89,6 +89,11 @@ func pInt(p map[string]any, key string) (int64, bool) {
 	return asInt(p[key])
 }
 
+func pBool(p map[string]any, key string) bool {
+	b, _ := p[key].(bool)
+	return b
+}
+
 func envStr(env map[string]any, key string) string {
 	s, _ := asString(env[key])
 	return s

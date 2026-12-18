@@ -71,6 +71,22 @@ type Config struct {
 	// held proposal. Zero falls back to AutoAcceptSeed.
 	ManualSeed int64
 
+	// AdjustPolicy decides what an inbound reserve.adjust (§8.4) gets:
+	// "auto" (mirrored at once — the historical behaviour) or "manual"
+	// (WITHDRAWALS — negative deltas — are held as pending adjusts until an
+	// operator approves or refuses them; top-ups still mirror at once).
+	// A withdrawal is the one adjust that can hurt: it shrinks the reserve
+	// the peer's members price against, so consent for it is an operator
+	// decision, not a protocol reflex. Empty derives "auto", so existing
+	// deployments are unchanged. Acceptance may be delayed under "manual";
+	// the wire is unchanged — the proposer hears nothing until the decision
+	// lands (the §6.1 delayed-acceptance note, applied to §8.4). One
+	// exception: a full drain that belongs to a closing-with-return the two
+	// nodes have both entered (UnlinkWithReturn) is pre-approved — entering
+	// the closing WAS the consent. See PendingAdjusts/ApproveAdjust/
+	// RefuseAdjust.
+	AdjustPolicy string
+
 	Members []MemberConfig
 
 	// AdminToken gates the out-of-protocol /admin API. When non-empty, mutating

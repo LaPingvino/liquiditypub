@@ -347,6 +347,25 @@ increments `op_seq`. Proposals pin the `op_seq` they priced against; a commit wh
 at the new state. At community scale this serialization costs nothing and removes all
 concurrent-pricing ambiguity.
 
+### 6.4 Closing with reserve return
+
+A plain `contact.close` freezes a contact and leaves the reserves where they are.
+A node that wants its reserve back asks for the **consent closing** instead: its
+`contact.close` payload carries `"return_reserves": true`. The receiving node does
+not freeze yet; it marks the contact *closing* and the two nodes drain the pool —
+each proposes a §8.4 withdrawal of its full reserve, the second drain starting only
+once the first is fully mirrored, so the channel hash folds them in the same order
+on both sides (§6.3). When both reserves reach zero the contact freezes, fully
+settled. While a contact is closing it takes no new transfers.
+
+A peer that does not implement this section simply ignores the flag and
+plain-closes: the initiator's drain — sent before the close, so it can still
+complete against such a peer — returns its reserve, and the peer's own reserve
+stays on its ledger (its problem to retire, §9.1 `reserve.retire`). Nodes that
+implement the flag but whose operator has not consented to a *particular* return
+answer with a plain close of their own, or not at all; the initiator's plain
+close remains the escape hatch in every case.
+
 ---
 
 ## 7. Transfers
@@ -511,6 +530,17 @@ recording out-of-band settlement (goods, fiat, forgiveness) — use
 `issuance` account, per policy); the adjustment enters the channel hash as an
 operation. Adjustments are how a depleted pool is refilled — and the primitive with
 which a node implements any rate policy it likes, including defending a peg.
+
+Whether an adjust is accepted at once is node policy, invisible on the wire (the
+membrane, §1): a withdrawal shrinks the reserve the proposer's members price
+against, so a node MAY hold withdrawals for an operator decision and answer
+nothing until it decides — the eventual `reserve.accept` or a typed `error`
+refusal (`code: "refused"`) arrives whenever it arrives. Proposers MUST NOT
+treat silence as refusal. (As with §6.1, a held proposal pins the contact's
+operation counter, so the pinned `op_seq` is still current when the decision
+lands.) The one adjustment a node cannot meaningfully hold is the full drain
+of a closing-with-return it has itself entered (§6.4): entering the closing
+was the consent.
 
 ---
 

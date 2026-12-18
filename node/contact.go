@@ -23,6 +23,15 @@ type Contact struct {
 	Active      bool
 	Closed      bool
 
+	// ClosingWithReturn is the consent-unlink in progress (UnlinkWithReturn):
+	// the two nodes have agreed (contact.close with return_reserves) to drain
+	// both reserves back to their treasuries and only then freeze. While it
+	// is set the contact takes no new transfers, but reserve adjusts — the
+	// drains themselves — still flow. It finalises to Closed when both
+	// reserves reach zero on this side's view. Persisted: a restart mid-flow
+	// resumes the closing, it does not forget it.
+	ClosingWithReturn bool
+
 	// Seeds are recorded in each currency once, unchanging, so the seed op (op 0)
 	// hashes identically on both sides regardless of who we are (§8.2).
 	ProposerSeed  int64 // proposing currency
@@ -51,6 +60,11 @@ type Contact struct {
 	// applied to our ledger only once the peer accepts.
 	PendingAdjustID    string
 	PendingAdjustDelta int64
+	// PendingAdjustEnvID is the envelope id of the in-flight reserve.adjust,
+	// so a typed error answering it (a refusal, a busy/stale verdict) can be
+	// recognised and the pending op released — an unanswered adjust must not
+	// wedge the contact busy forever.
+	PendingAdjustEnvID string
 
 	// AppliedAdjusts records adjust_ids the responder has already mirrored, so a
 	// re-proposal under a fresh envelope id re-sends the acceptance instead of
@@ -401,14 +415,22 @@ func (n *Node) CloseContact(peerBase, note string) error {
 	return nil
 }
 
-// UnlinkContact is the operator-facing close. It refuses while an operation
+// UnlinkContact is the operator-facing close. It refuses while a TRANSFER
 // is in flight: the transfer handlers gate on Closed, so closing mid-flight
 // would wedge the busy transfer instead of letting it finish — the operator
-// waits for it to settle or expire, then unlinks. Closing does NOT settle
-// the reserves: each side keeps custody of the reserve it holds (§6), the
-// balances stay on both ledgers, and no new operations can start. Returning
-// a reserve afterwards is reserve.adjust business between the two nodes, or
-// RetireReserve when the peer is gone for good.
+// waits for it to settle or expire, then unlinks. A pending outbound
+// reserve.adjust of our own is different: it has booked nothing on either
+// side yet, so the close abandons it (the peer may still hold it; if they
+// approve it later their mirror moves alone on a closed contact, and
+// RetireReserve is the cleanup — the documented price of walking away).
+// That abandonment is what keeps UnlinkContact available as the escape
+// hatch when a consent closing (UnlinkWithReturn) stalls: a drain held
+// forever by the peer must not make the plain close unreachable.
+// Closing does NOT settle the reserves: each side keeps custody of the
+// reserve it holds (§6), the balances stay on both ledgers, and no new
+// operations can start. Returning a reserve afterwards is reserve.adjust
+// business between the two nodes (or UnlinkWithReturn, which does it as
+// one operation), or RetireReserve when the peer is gone for good.
 func (n *Node) UnlinkContact(peerBase, note string) error {
 	n.mu.Lock()
 	c := n.contactByBase[normBase(peerBase)]
@@ -419,6 +441,12 @@ func (n *Node) UnlinkContact(peerBase, note string) error {
 	if c.Closed {
 		n.mu.Unlock()
 		return fmt.Errorf("contact with %s is already closed", peerBase)
+	}
+	if c.Busy && c.PendingAdjustID != "" && c.BusyTransfer == c.PendingAdjustID {
+		// Our own unanswered adjust is the only thing in flight: abandon
+		// it and close (see the doc comment).
+		c.Busy, c.BusyTransfer = false, ""
+		c.PendingAdjustID, c.PendingAdjustDelta, c.PendingAdjustEnvID = "", 0, ""
 	}
 	if c.Busy {
 		busy := c.BusyTransfer
@@ -436,11 +464,107 @@ func (n *Node) UnlinkContact(peerBase, note string) error {
 	return nil
 }
 
-// handleContactClose freezes the contact on receipt (§6).
-func (n *Node) handleContactClose(env map[string]any) map[string]any {
-	if c := n.contactByBase[envStr(env, "from")]; c != nil {
-		c.Closed = true
+// UnlinkWithReturn is the consent unlink: ONE operation that returns both
+// reserves and then closes — never two steps, because a plain close first
+// would strand the reserves (adjusts refuse on a closed contact). The flow:
+//
+//  1. We mark the contact ClosingWithReturn, propose our own full drain
+//     (a reserve.adjust of exactly −MyReserveOfPeer) and send
+//     contact.close carrying return_reserves: true.
+//  2. The peer, on the close, marks ClosingWithReturn too and — once our
+//     drain has been mirrored there — proposes its own full drain back.
+//     (The drains are sequential, never concurrent: each side starts its
+//     drain only when the other's is fully mirrored, so the channel hash
+//     folds them in the same order on both sides.)
+//  3. When a side observes both reserves at zero it finalises: Closed.
+//
+// Consent: the drains belong to a closing both operators' nodes entered,
+// so under a "manual" AdjustPolicy they are pre-approved (see
+// handleReserveAdjust); a withdrawal NOT part of an agreed closing stays
+// held for the peer's operator — that approval is what makes a return
+// mutual rather than unilateral. Asymmetric ends, honestly: a peer running
+// older software ignores return_reserves and plain-closes; our drain was
+// sent first precisely so it can still complete against such a peer (their
+// auto-accept mirrors it), and the contact then stays ClosingWithReturn on
+// our side — our reserve is back in our treasury, theirs is stranded on
+// their ledger (their RetireReserve problem, not ours) — until the
+// operator finishes the job with a plain UnlinkContact. If our drain is
+// refused or held forever, the contact likewise stays ClosingWithReturn
+// (not closed) with UnlinkContact as the escape hatch; calling
+// UnlinkWithReturn again on a closing contact resumes the flow (a fresh
+// drain if none is in flight, and the close re-sent).
+func (n *Node) UnlinkWithReturn(peerBase, note string) error {
+	n.mu.Lock()
+	c := n.contactByBase[normBase(peerBase)]
+	if c == nil {
+		n.mu.Unlock()
+		return fmt.Errorf("no contact with %s", peerBase)
 	}
+	if c.Closed {
+		n.mu.Unlock()
+		return fmt.Errorf("contact with %s is already closed", peerBase)
+	}
+	if !c.Active {
+		n.mu.Unlock()
+		return fmt.Errorf("contact with %s is not active", peerBase)
+	}
+	if c.Diverged {
+		n.mu.Unlock()
+		return fmt.Errorf("contact with %s is frozen: checkpoint divergence (§8.3)", peerBase)
+	}
+	n.releaseIfBusyExpired(c)
+	if c.Busy {
+		busy := c.BusyTransfer
+		n.mu.Unlock()
+		return fmt.Errorf("contact with %s has an operation in flight (%s): let it settle or expire before unlinking", peerBase, busy)
+	}
+	c.ClosingWithReturn = true
+	var drain map[string]any
+	if c.MyReserveOfPeer > 0 {
+		// Our drain goes first (lower seq than the close): even a peer that
+		// plain-closes on receipt has then already mirrored it.
+		drain, _ = n.proposeAdjustLocked(c, -c.MyReserveOfPeer, "unlink with reserve return")
+	}
+	env := n.buildSigned("contact.close", c.PeerBase, "", map[string]any{
+		"contact_id":      c.ID,
+		"note":            note,
+		"return_reserves": true,
+	})
+	n.advanceClosingLocked(c) // both reserves already zero: finalise at once
+	_ = n.persistLocked()
+	n.mu.Unlock()
+	if drain != nil {
+		n.dispatch(peerBase, drain)
+	}
+	n.dispatch(peerBase, env)
+	return nil
+}
+
+// handleContactClose freezes the contact on receipt (§6). A close carrying
+// return_reserves is the consent unlink instead: the contact is NOT frozen
+// yet — the reserves still have to move, and adjusts refuse on a closed
+// contact — so it enters ClosingWithReturn and the return flow advances
+// (see UnlinkWithReturn). A plain close from a peer we are ourselves
+// closing-with-return against is their escape hatch: it freezes us too.
+func (n *Node) handleContactClose(env map[string]any) map[string]any {
+	c := n.contactByBase[envStr(env, "from")]
+	if c == nil {
+		return nil
+	}
+	p, _ := payloadOf(env)
+	if pBool(p, "return_reserves") && !c.Closed && c.Active {
+		c.ClosingWithReturn = true
+		// The peer's drain may have arrived just before this close and be
+		// sitting held under a manual adjust policy: it belongs to this
+		// closing now, so honour it (mirror + accept) before advancing.
+		if h := n.closingDrainHeldLocked(c); h != nil {
+			_, _ = n.applyHeldAdjustLocked(h)
+		}
+		n.advanceClosingLocked(c)
+		n.wakePush()
+		return nil
+	}
+	c.Closed = true
 	return nil
 }
 

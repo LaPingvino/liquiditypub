@@ -79,6 +79,10 @@ type Node struct {
 	// decision (ContactPolicy "manual"), keyed by contact_id. Persisted.
 	proposals map[string]*Proposal
 
+	// heldAdjusts holds inbound reserve withdrawals awaiting an operator's
+	// decision (AdjustPolicy "manual"), keyed by adjust_id. Persisted.
+	heldAdjusts map[string]*HeldAdjust
+
 	transfers map[string]*Transfer // transfer_id -> transfer
 
 	// Per-channel envelope bookkeeping (§4). Keyed by the peer's full
@@ -137,6 +141,7 @@ func NewNode(cfg Config) (*Node, error) {
 		contacts:      map[string]*Contact{},
 		contactByBase: map[string]*Contact{},
 		proposals:     map[string]*Proposal{},
+		heldAdjusts:   map[string]*HeldAdjust{},
 		transfers:     map[string]*Transfer{},
 		outSeq:        map[string]int64{},
 		inState:       map[string]*channelInbound{},

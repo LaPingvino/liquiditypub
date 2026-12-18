@@ -75,7 +75,19 @@ go run ./cmd/lpconform http://127.0.0.1:8091 http://127.0.0.1:8092
   protocol requirements (both are node-internal policy under the membrane).
 - `reserve.adjust` (§8.4) is implemented: consensual liquidity top-ups /
   withdrawals (`serve` admin `/admin/adjust`, `Node.AdjustReserve`), folded into
-  the channel hash as an operation.
+  the channel hash as an operation. Under `Config.AdjustPolicy = "manual"` an
+  inbound *withdrawal* is held for the operator (`Node.PendingAdjusts` /
+  `ApproveAdjust` / `RefuseAdjust`) — nothing booked, no answer, until decided;
+  top-ups still mirror at once, and a typed error answering an outbound adjust
+  releases the pending op instead of wedging the contact busy.
+- Consent unlink (§6.4): `Node.UnlinkWithReturn` closes a contact AND returns
+  both reserves as one operation — it marks the contact closing (no new
+  transfers), drains its own side, and sends `contact.close` with
+  `return_reserves`; the peer marks closing too and drains once the first drain
+  is mirrored; both sides finalise to closed at zero reserves. Drains belonging
+  to an agreed closing are pre-approved under a manual adjust policy. A stuck
+  closing stays visibly `ClosingWithReturn` (see `ContactView`) with the plain
+  `UnlinkContact` as the escape hatch.
 - Key rotation (§3, `Node.RotateKey`/`RevokeKey`, `key.announce`) and
   `contact.close`/`contact.update` (§6) are implemented, keyring persisted.
   Verifier-side revocation is enforced (§3, §13): `RefreshPeerKeys` (run on each

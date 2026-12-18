@@ -41,16 +41,17 @@ func (n *Node) ContactByPeer(peerBase string) (ContactView, bool) {
 
 func contactView(c *Contact) ContactView {
 	return ContactView{
-		ID:              c.ID,
-		PeerBase:        c.PeerBase,
-		OpSeq:           c.OpSeq,
-		ChannelRoot:     c.channelRootB64(),
-		MyReserveOfPeer: c.MyReserveOfPeer,
-		PeerReserveOfMe: c.PeerReserveOfMe,
-		Active:          c.Active,
-		Closed:          c.Closed,
-		Busy:            c.Busy,
-		Diverged:        c.Diverged,
+		ID:                c.ID,
+		PeerBase:          c.PeerBase,
+		OpSeq:             c.OpSeq,
+		ChannelRoot:       c.channelRootB64(),
+		MyReserveOfPeer:   c.MyReserveOfPeer,
+		PeerReserveOfMe:   c.PeerReserveOfMe,
+		Active:            c.Active,
+		Closed:            c.Closed,
+		ClosingWithReturn: c.ClosingWithReturn,
+		Busy:              c.Busy,
+		Diverged:          c.Diverged,
 	}
 }
 
@@ -77,8 +78,12 @@ type ContactView struct {
 	PeerReserveOfMe int64
 	Active          bool
 	Closed          bool
-	Busy            bool
-	Diverged        bool
+	// ClosingWithReturn: a consent unlink (UnlinkWithReturn) is in
+	// progress — the reserves are draining back and the contact will
+	// finalise to Closed when both reach zero. No new transfers cross it.
+	ClosingWithReturn bool
+	Busy              bool
+	Diverged          bool
 }
 
 // Balance returns a ledger account balance (e.g. "m:alice", "node:host").

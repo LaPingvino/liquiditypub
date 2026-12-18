@@ -49,6 +49,10 @@ func (n *Node) StartTransfer(peerBase, fromMember, toMember string, src int64, n
 		n.mu.Unlock()
 		return "", fmt.Errorf("no active contact with %s", peerBase)
 	}
+	if c.ClosingWithReturn {
+		n.mu.Unlock()
+		return "", fmt.Errorf("contact with %s is closing: its reserves are being returned (unlink with reserve return)", peerBase)
+	}
 	if c.Diverged {
 		n.mu.Unlock()
 		return "", fmt.Errorf("contact frozen: checkpoint divergence (§8.3)")
@@ -128,6 +132,9 @@ func (n *Node) handleTransferPropose(env map[string]any) map[string]any {
 	c := n.contactByBase[envStr(env, "from")]
 	if c == nil || !c.Active || c.Closed {
 		return n.rejectTransfer(env, tid, "unknown-contact", "no active contact")
+	}
+	if c.ClosingWithReturn {
+		return n.rejectTransfer(env, tid, "closing", "contact is closing: its reserves are being returned (unlink with reserve return)")
 	}
 	if c.Diverged {
 		return n.rejectTransfer(env, tid, "frozen", "contact frozen: checkpoint divergence (§8.3)")

@@ -26,6 +26,7 @@ type snapshot struct {
 	Ledger    []ledger.Record              `json:"ledger"`
 	Contacts  []*Contact                   `json:"contacts"`
 	Proposals []*Proposal                  `json:"proposals,omitempty"`
+	HeldAdj   []*HeldAdjust                `json:"held_adjusts,omitempty"`
 	Transfers []*Transfer                  `json:"transfers"`
 	OutSeq    map[string]int64             `json:"out_seq"`
 	Inbound   map[string]inboundSnap       `json:"inbound"`
@@ -110,6 +111,9 @@ func (n *Node) snapshotLocked() snapshot {
 	}
 	for _, p := range n.proposals {
 		snap.Proposals = append(snap.Proposals, p)
+	}
+	for _, h := range n.heldAdjusts {
+		snap.HeldAdj = append(snap.HeldAdj, h)
 	}
 	for _, t := range n.transfers {
 		snap.Transfers = append(snap.Transfers, t)
@@ -224,6 +228,7 @@ func Restore(cfg Config, s store.Store) (*Node, error) {
 		contacts:      map[string]*Contact{},
 		contactByBase: map[string]*Contact{},
 		proposals:     map[string]*Proposal{},
+		heldAdjusts:   map[string]*HeldAdjust{},
 		transfers:     map[string]*Transfer{},
 		outSeq:        map[string]int64{},
 		inState:       map[string]*channelInbound{},
@@ -274,6 +279,9 @@ func Restore(cfg Config, s store.Store) (*Node, error) {
 	}
 	for _, p := range snap.Proposals {
 		n.proposals[p.ID] = p
+	}
+	for _, h := range snap.HeldAdj {
+		n.heldAdjusts[h.ID] = h
 	}
 	for _, t := range snap.Transfers {
 		n.transfers[t.ID] = t

@@ -220,6 +220,9 @@ func (n *Node) route(env map[string]any) map[string]any {
 	case "pong":
 		return nil
 	case "error":
+		// An error answering our in-flight reserve.adjust releases the
+		// pending op (it was not mirrored); anything else is just logged.
+		n.noteAdjustError(env)
 		log.Printf("%s: peer error re=%v: %v", n.cfg.Base, env["re"], env["payload"])
 		return nil
 	default:
