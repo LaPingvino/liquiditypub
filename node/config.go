@@ -149,7 +149,7 @@ func (n *Node) IdentityDoc() map[string]any {
 		"keys": n.keyDocs(),
 		"endpoints": map[string]any{
 			"inbox":      "/lp/inbox",
-			"outbox":     "/lp/outbox/{peer-host}.json",
+			"outbox":     "/lp/outbox/{peer-token}.json",
 			"checkpoint": "/lp/checkpoint.json",
 			"log":        "/lp/log/",
 		},

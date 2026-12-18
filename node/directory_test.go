@@ -215,3 +215,14 @@ func TestHostEraSnapshotMigration(t *testing.T) {
 		t.Errorf("migrated wallet = %d, want the 500M seed under the host-named wallet", bal)
 	}
 }
+
+// The identity document must advertise the §5.1 outbox template with the
+// {peer-token} placeholder the spec and pull clients use — a stale
+// {peer-host} here sends a directory-based peer to the wrong filename.
+func TestIdentityOutboxTemplateUsesPeerToken(t *testing.T) {
+	a, _, _, _ := twoNodes(t)
+	eps := a.IdentityDoc()["endpoints"].(map[string]any)
+	if got := eps["outbox"]; got != "/lp/outbox/{peer-token}.json" {
+		t.Errorf("identity outbox template = %q, want /lp/outbox/{peer-token}.json", got)
+	}
+}

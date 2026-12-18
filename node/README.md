@@ -55,7 +55,7 @@ go run ./cmd/lpconform http://127.0.0.1:8091 http://127.0.0.1:8092
 |---|---|
 | `GET /.well-known/liquiditypub` | identity document (§3) |
 | `POST /lp/inbox` | push binding (§5.2) |
-| `GET /lp/outbox/{peer-host}.json` | pull binding (§5.1) |
+| `GET /lp/outbox/{peer-token}.json` | pull binding (§5.1) |
 | `GET /lp/checkpoint.json` | signed checkpoint (§8.3) |
 | `GET /lp/log/head.json`, `GET /lp/log/` | hash-linked log (§9.2) |
 | `POST /admin/{contact,transfer,ud}` | out-of-protocol driver for demos |
