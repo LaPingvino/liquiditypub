@@ -87,6 +87,19 @@ type Config struct {
 	// RefuseAdjust.
 	AdjustPolicy string
 
+	// WeakSeedThreshold classifies contacts as WEAK (node policy, like the
+	// policies above — invisible on the wire, PROTOCOL §6.2 note): a contact
+	// whose seed in our currency is at most this is weak until promoted
+	// (see PromoteContact), and weak contacts carry two caps, enforced on
+	// this node's side only: a per-payment cap (no single payment may move
+	// more than 10% of the reserve it is priced against) and a lifetime
+	// net-inflow cap (the value this contact may net us is at most 25% of
+	// its seed — the free-loan bound: a link that is paid across and then
+	// unlinked can leave us holding at most that much of the peer's value).
+	// Zero derives DefaultWeakSeedThreshold (5 K$). A negative value turns
+	// weak classification off entirely: no contact is ever weak.
+	WeakSeedThreshold int64
+
 	Members []MemberConfig
 
 	// AdminToken gates the out-of-protocol /admin API. When non-empty, mutating

@@ -36,10 +36,10 @@ func (n *Node) ContactByPeer(peerBase string) (ContactView, bool) {
 	if c == nil {
 		return ContactView{}, false
 	}
-	return contactView(c), true
+	return n.contactView(c), true
 }
 
-func contactView(c *Contact) ContactView {
+func (n *Node) contactView(c *Contact) ContactView {
 	return ContactView{
 		ID:                c.ID,
 		PeerBase:          c.PeerBase,
@@ -52,6 +52,15 @@ func contactView(c *Contact) ContactView {
 		ClosingWithReturn: c.ClosingWithReturn,
 		Busy:              c.Busy,
 		Diverged:          c.Diverged,
+		Weak:              n.weakContact(c),
+		Promoted:          c.Promoted,
+		NetInflow:         c.NetInflow,
+		// The cap values in force (our currency): the lifetime net-inflow
+		// cap is 25% of our seed; the per-payment cap is 10% of the
+		// reserve as it stands — both bind only while Weak is true.
+		WeakNetCap:            c.weakNetCap(),
+		WeakPayCap:            c.MyReserveOfPeer / 10,
+		DistinctForeignPayers: len(c.ForeignPayers),
 	}
 }
 
@@ -62,7 +71,7 @@ func (n *Node) Contacts() []ContactView {
 	defer n.mu.Unlock()
 	out := make([]ContactView, 0, len(n.contactByBase))
 	for _, c := range n.contactByBase {
-		out = append(out, contactView(c))
+		out = append(out, n.contactView(c))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PeerBase < out[j].PeerBase })
 	return out
@@ -84,6 +93,19 @@ type ContactView struct {
 	ClosingWithReturn bool
 	Busy              bool
 	Diverged          bool
+	// Weak: this node classifies the contact as a weak link (seed at or
+	// below its WeakSeedThreshold, not promoted) and enforces the weak
+	// caps on its side. Local policy — the peer's view may differ.
+	Weak     bool
+	Promoted bool
+	// NetInflow is the contact's cumulative net inflow in our currency
+	// (settled incoming dst minus settled outgoing src); WeakNetCap is
+	// its lifetime cap (25% of our seed) and WeakPayCap the per-payment
+	// cap as it stands (10% of our current reserve).
+	NetInflow             int64
+	WeakNetCap            int64
+	WeakPayCap            int64
+	DistinctForeignPayers int
 }
 
 // Balance returns a ledger account balance (e.g. "m:alice", "node:host").

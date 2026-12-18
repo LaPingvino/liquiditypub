@@ -67,6 +67,14 @@ func (n *Node) StartTransfer(peerBase, fromMember, toMember string, src int64, n
 		n.mu.Unlock()
 		return "", fmt.Errorf("src_amount must be positive")
 	}
+	// Weak per-payment cap, payer side (§6.2 note): no single payment may
+	// exceed 10% of the reserve it is priced against (our reserve of the
+	// peer — the pool's src side). The payee enforces its own mirror cap
+	// on dst; both directions of a weak contact end up capped.
+	if n.weakContact(c) && src*10 > c.MyReserveOfPeer {
+		n.mu.Unlock()
+		return "", fmt.Errorf("weak-cap: payment %d exceeds 10%% of this weak contact's reserve %d: promote the link or split the payment", src, c.MyReserveOfPeer)
+	}
 	fm := n.members[localPart(fromMember)]
 	if fm == nil || !fm.Active {
 		n.mu.Unlock()
@@ -164,6 +172,21 @@ func (n *Node) handleTransferPropose(env map[string]any) map[string]any {
 	if wantDst != dst {
 		return n.rejectTransfer(env, tid, "price-mismatch",
 			fmt.Sprintf("our price %d != proposed %d", wantDst, dst))
+	}
+	// Weak caps, payee side (§6.2 note): the per-payment cap on the dst
+	// this payment would draw from our reserve, and the lifetime
+	// net-inflow cap — the free-loan bound, 25% of our seed. Both refuse
+	// with a transfer.reject (code "weak-cap") so the payer's state
+	// machine advances and its contact lock releases at once.
+	if n.weakContact(c) {
+		if dst*10 > c.MyReserveOfPeer {
+			return n.rejectTransfer(env, tid, "weak-cap",
+				fmt.Sprintf("payment %d exceeds 10%% of this weak contact's reserve %d", dst, c.MyReserveOfPeer))
+		}
+		if c.NetInflow+dst > c.weakNetCap() {
+			return n.rejectTransfer(env, tid, "weak-cap",
+				fmt.Sprintf("payment would take this weak contact's net inflow to %d, over its cap %d (25%% of its seed)", c.NetInflow+dst, c.weakNetCap()))
+		}
 	}
 	// Accept: open the state machine, lock the contact, hold the payout.
 	st, _ := conformance.Transition("NONE", "propose")
@@ -276,6 +299,14 @@ func (n *Node) handleTransferCommit(env map[string]any) map[string]any {
 	if err := c.applyTransfer(t.ID, t.SrcAmount, t.DstAmount); err != nil {
 		return n.errorReply(env, "internal", err.Error())
 	}
+	// Weak-link bookkeeping (payee side, at settlement): this dst is
+	// value the contact has netted us, and the payer joins the distinct
+	// foreign payers the link can show at promotion time.
+	c.NetInflow += t.DstAmount
+	if c.ForeignPayers == nil {
+		c.ForeignPayers = map[string]bool{}
+	}
+	c.ForeignPayers[t.FromMember] = true
 	t.MyEntry = &entryProof{LogSeq: rec.Seq, LogHash: rec.Hash}
 	t.State, _ = conformance.Transition(t.State, "receipt") // -> SETTLED
 	c.Busy, c.BusyTransfer = false, ""
@@ -312,6 +343,9 @@ func (n *Node) handleTransferReceipt(env map[string]any) map[string]any {
 	if c.BusyTransfer == t.ID {
 		c.Busy, c.BusyTransfer = false, ""
 	}
+	// Weak-link bookkeeping (payer side, at settlement): value we paid
+	// out over this contact earns net-inflow headroom back.
+	c.NetInflow -= t.SrcAmount
 	return nil
 }
 

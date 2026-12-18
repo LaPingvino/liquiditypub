@@ -382,7 +382,10 @@ Settled by the membrane principle (§1): seed source and sizing, dividend recipi
 and multipliers, exchange-rate regimes (pegs are node-side reserve policy, §4c/d),
 member key custody (never crosses the membrane, §3), and every other internal policy
 are **node decisions**, published as aggregate facts and priced by peers at the
-contact. UD arithmetic is a reference model and an explicit experiment surface (§5).
+contact. Weak links are one such decision: a node may treat a small-seeded contact
+as probationary — capping single payments and the contact's lifetime net inflow
+(the free-loan bound on link-pay-unlink) until the link earns promotion — and none
+of that crosses the membrane either (PROTOCOL §6.2 note). UD arithmetic is a reference model and an explicit experiment surface (§5).
 Discovery is settled socially: first contact is manual, further discovery crawls
 outward through the optional peer lists of existing connections.
 

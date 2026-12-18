@@ -75,6 +75,91 @@ type Contact struct {
 	// op_seq (§8.3): the contact is frozen for new operations until resolved out
 	// of band. The signed histories make the discrepancy attributable.
 	Diverged bool
+
+	// Weak-link bookkeeping (node policy, §6.2 note): a contact seeded at or
+	// below this node's WeakSeedThreshold is weak until Promoted, and weak
+	// contacts carry a per-payment cap and a lifetime net-inflow cap,
+	// enforced on this side only (see Config.WeakSeedThreshold).
+
+	// Promoted records the operator's decision to lift the weak caps for
+	// good. The seed top-up that usually accompanies promotion is a
+	// separate reserve adjustment (§8.4); promotion alone changes no
+	// reserves.
+	Promoted bool
+
+	// NetInflow is the cumulative net value this contact has brought us,
+	// in OUR currency: the sum of dst paid to our members by settled
+	// incoming transfers, minus the sum of src our members paid out by
+	// settled outgoing transfers (a reverse flow earns headroom back).
+	// It equals, at any time, our seed minus our current reserve, plus
+	// any net reserve adjustments — but it is tracked on its own so the
+	// cap survives adjustments and restarts exactly.
+	NetInflow int64
+
+	// ForeignPayers records the distinct foreign member addresses that
+	// have paid our members over this contact (settled transfers only) —
+	// the evidence a weak link shows before it may be promoted: real
+	// community overlap, not one whale.
+	ForeignPayers map[string]bool
+}
+
+// DefaultWeakSeedThreshold is the weak-seed bound when Config does not
+// set one: 5 K$ (5 days of dividend at the reference node's 1 K$/day).
+const DefaultWeakSeedThreshold = 5_000_000
+
+// ourSeed is the contact's seed in OUR currency: the proposer's seed if
+// we proposed, the responder's if we responded (§6.1).
+func (c *Contact) ourSeed() int64 {
+	if c.IAmProposer {
+		return c.ProposerSeed
+	}
+	return c.ResponderSeed
+}
+
+// weakSeedThreshold resolves the node's effective weak-seed bound.
+func (n *Node) weakSeedThreshold() int64 {
+	if n.cfg.WeakSeedThreshold != 0 {
+		return n.cfg.WeakSeedThreshold
+	}
+	return DefaultWeakSeedThreshold
+}
+
+// WeakSeedThreshold returns the node's effective weak-seed bound (see
+// Config): a contact seeded at or below it in our currency is weak
+// until promoted. A negative value means no contact is ever weak.
+func (n *Node) WeakSeedThreshold() int64 { return n.weakSeedThreshold() }
+
+// weakContact reports whether the weak caps bind on c from this node's
+// side: an active contact seeded at or below the threshold and not
+// promoted. Classification is local (the membrane): the peer classifies
+// its own side by its own threshold, and neither side can see the
+// other's answer — the caps simply refuse, with a typed "weak-cap".
+func (n *Node) weakContact(c *Contact) bool {
+	th := n.weakSeedThreshold()
+	return c != nil && c.Active && !c.Promoted && th >= 0 &&
+		c.ourSeed() > 0 && c.ourSeed() <= th
+}
+
+// weakNetCap is the lifetime net-inflow cap of a contact: 25% of its
+// seed in our currency.
+func (c *Contact) weakNetCap() int64 { return c.ourSeed() / 4 }
+
+// PromoteContact lifts the weak caps on a contact for good (the
+// operator's decision — on Kafumu it follows the group's vote; the node
+// only records it). Promotion moves no money: topping the reserve up to
+// full-link size is a separate AdjustReserve. Idempotent.
+func (n *Node) PromoteContact(peerBase string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	c := n.contactByBase[normBase(peerBase)]
+	if c == nil {
+		return fmt.Errorf("no contact with %s", peerBase)
+	}
+	if c.Promoted {
+		return nil
+	}
+	c.Promoted = true
+	return n.persistLocked()
 }
 
 // peerToken is this contact's §5.1 token, derived from the full canonical
@@ -238,13 +323,20 @@ func (n *Node) PendingProposals() []Proposal {
 // contact activates, and contact.accept goes out — exactly the auto-accept
 // path, only later. The responder seed is the node's configured ManualSeed.
 func (n *Node) ApproveProposal(contactID string) error {
+	return n.ApproveProposalWithSeed(contactID, n.manualSeed())
+}
+
+// ApproveProposalWithSeed is ApproveProposal with the responder seed
+// chosen by the caller — a host opening an internal weak link seeds the
+// responder side at the same weak seed the proposer offered (UD parity),
+// not at the node's standing manual seed for outside proposals.
+func (n *Node) ApproveProposalWithSeed(contactID string, seed int64) error {
 	n.mu.Lock()
 	p := n.proposals[contactID]
 	if p == nil {
 		n.mu.Unlock()
 		return fmt.Errorf("no pending proposal %q", contactID)
 	}
-	seed := n.manualSeed()
 	if seed <= 0 {
 		n.mu.Unlock()
 		return fmt.Errorf("no responder seed configured for manual approval (set ManualSeed or AutoAcceptSeed)")

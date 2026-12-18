@@ -337,6 +337,17 @@ peer defends it with its own reserve policy — topping up or withdrawing liquid
 §8.4 to hold the pool near a target — currency-board style. How (and whether) a node
 does this is its own business.
 
+A node MAY likewise classify a contact as *weak* — by its seed, against a bound of
+its own choosing — and enforce caps on its side of a weak contact: a per-payment cap
+(no single payment larger than a fixed share of the reserve it prices against) and a
+lifetime cap on the contact's net inflow (the value settled incoming minus the value
+settled back). Weak classification, the bounds and the caps are node policy, like the
+reserve policy above: nothing about them appears on the wire, each side classifies
+and enforces its own, and a payment over a cap is refused with a typed error
+(`transfer.reject`, `code: "weak-cap"`) exactly like any other refusal. A node MAY
+lift the caps on a contact at any time (promotion); promotion is a local record and
+moves no money — the reserve top-up that usually accompanies it is a §8.4 adjustment.
+
 ### 6.3 Serialization
 
 A contact processes **at most one operation at a time**: a node MUST reject a

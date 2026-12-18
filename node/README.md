@@ -88,6 +88,14 @@ go run ./cmd/lpconform http://127.0.0.1:8091 http://127.0.0.1:8092
   to an agreed closing are pre-approved under a manual adjust policy. A stuck
   closing stays visibly `ClosingWithReturn` (see `ContactView`) with the plain
   `UnlinkContact` as the escape hatch.
+- Weak links (§6.2 note): a contact seeded at or below
+  `Config.WeakSeedThreshold` (default 5 K$) is weak until the operator
+  promotes it (`Node.PromoteContact`): single payments are capped at 10%
+  of the reserve they price against (payer side at propose, payee side
+  at accept, refusal code `weak-cap`) and the contact's lifetime net
+  inflow at 25% of its seed, tracked per contact (`ContactView.Weak`,
+  `NetInflow`, `DistinctForeignPayers`) and persisted. Pure node policy:
+  each side classifies its own, nothing crosses the wire.
 - Key rotation (§3, `Node.RotateKey`/`RevokeKey`, `key.announce`) and
   `contact.close`/`contact.update` (§6) are implemented, keyring persisted.
   Verifier-side revocation is enforced (§3, §13): `RefreshPeerKeys` (run on each
