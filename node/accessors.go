@@ -36,26 +36,47 @@ func (n *Node) ContactByPeer(peerBase string) (ContactView, bool) {
 	if c == nil {
 		return ContactView{}, false
 	}
+	return contactView(c), true
+}
+
+func contactView(c *Contact) ContactView {
 	return ContactView{
 		ID:              c.ID,
+		PeerBase:        c.PeerBase,
 		OpSeq:           c.OpSeq,
 		ChannelRoot:     c.channelRootB64(),
 		MyReserveOfPeer: c.MyReserveOfPeer,
 		PeerReserveOfMe: c.PeerReserveOfMe,
 		Active:          c.Active,
+		Closed:          c.Closed,
 		Busy:            c.Busy,
 		Diverged:        c.Diverged,
-	}, true
+	}
+}
+
+// Contacts lists every contact this node holds (open, pending-outbound and
+// closed), sorted by peer base — the operator's view of the contact surface.
+func (n *Node) Contacts() []ContactView {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := make([]ContactView, 0, len(n.contactByBase))
+	for _, c := range n.contactByBase {
+		out = append(out, contactView(c))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PeerBase < out[j].PeerBase })
+	return out
 }
 
 // ContactView is a read-only snapshot of a contact's pool state.
 type ContactView struct {
 	ID              string
+	PeerBase        string
 	OpSeq           int64
 	ChannelRoot     string
 	MyReserveOfPeer int64
 	PeerReserveOfMe int64
 	Active          bool
+	Closed          bool
 	Busy            bool
 	Diverged        bool
 }

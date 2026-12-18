@@ -75,6 +75,10 @@ type Node struct {
 	contacts      map[string]*Contact // contact_id -> contact
 	contactByBase map[string]*Contact // peer canonical base -> contact
 
+	// proposals holds inbound contact proposals awaiting an operator's
+	// decision (ContactPolicy "manual"), keyed by contact_id. Persisted.
+	proposals map[string]*Proposal
+
 	transfers map[string]*Transfer // transfer_id -> transfer
 
 	// Per-channel envelope bookkeeping (§4). Keyed by the peer's full
@@ -132,6 +136,7 @@ func NewNode(cfg Config) (*Node, error) {
 		members:       map[string]*Member{},
 		contacts:      map[string]*Contact{},
 		contactByBase: map[string]*Contact{},
+		proposals:     map[string]*Proposal{},
 		transfers:     map[string]*Transfer{},
 		outSeq:        map[string]int64{},
 		inState:       map[string]*channelInbound{},

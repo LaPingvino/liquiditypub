@@ -3,6 +3,7 @@ package lpnode
 import (
 	"encoding/base64"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/LaPingvino/liquiditypub/conformance"
@@ -169,26 +170,107 @@ func (n *Node) OpenContact(peerBase string, mySeed int64, note string) (string, 
 	return id, nil
 }
 
-// handleContactPropose is the responder side: auto-accept using our configured
-// responder seed, apply our seed leg, and answer with contact.accept.
-func (n *Node) handleContactPropose(env map[string]any) map[string]any {
-	p, ok := payloadOf(env)
-	if !ok {
-		return n.errorReply(env, "malformed", "missing payload")
+// Proposal is an inbound contact.propose held for an operator's decision
+// (ContactPolicy "manual"). Nothing is booked while a proposal is pending:
+// no seed leg, no contact — approval runs the exact accept path below.
+type Proposal struct {
+	ID           string // the proposer's contact_id
+	FromBase     string // proposer's canonical base
+	ProposerSeed int64  // seed offered, in the proposer's currency
+	Note         string // proposer's free-text note, if any
+	ProposeID    string // envelope id of the contact.propose (the accept/refuse re:)
+	Received     string // RFC 3339, our clock
+}
+
+// contactPolicy resolves the effective inbound-proposal policy (see Config).
+func (n *Node) contactPolicy() string {
+	switch n.cfg.ContactPolicy {
+	case "refuse", "auto", "manual":
+		return n.cfg.ContactPolicy
 	}
-	responderSeed := n.cfg.AutoAcceptSeed
-	if responderSeed <= 0 {
-		return n.errorReply(env, "refused", "node does not auto-accept contacts")
+	if n.cfg.AutoAcceptSeed > 0 {
+		return "auto"
 	}
-	id := pStr(p, "contact_id")
-	fromBase := envStr(env, "from")
-	proposerSeed, ok := pInt(p, "my_seed")
-	if !ok || proposerSeed <= 0 {
-		return n.errorReply(env, "malformed", "invalid my_seed")
+	return "refuse"
+}
+
+// manualSeed is the responder seed an approval applies (see Config).
+func (n *Node) manualSeed() int64 {
+	if n.cfg.ManualSeed > 0 {
+		return n.cfg.ManualSeed
 	}
-	if _, exists := n.contactByBase[fromBase]; exists {
-		return n.errorReply(env, "duplicate-contact", "already have a contact with "+fromBase)
+	return n.cfg.AutoAcceptSeed
+}
+
+// PendingProposals lists the proposals awaiting an operator decision,
+// oldest first. Read-only snapshot for operator surfaces.
+func (n *Node) PendingProposals() []Proposal {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := make([]Proposal, 0, len(n.proposals))
+	for _, p := range n.proposals {
+		out = append(out, *p)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Received != out[j].Received {
+			return out[i].Received < out[j].Received
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// ApproveProposal accepts a held proposal: our seed leg is booked, the
+// contact activates, and contact.accept goes out — exactly the auto-accept
+// path, only later. The responder seed is the node's configured ManualSeed.
+func (n *Node) ApproveProposal(contactID string) error {
+	n.mu.Lock()
+	p := n.proposals[contactID]
+	if p == nil {
+		n.mu.Unlock()
+		return fmt.Errorf("no pending proposal %q", contactID)
+	}
+	seed := n.manualSeed()
+	if seed <= 0 {
+		n.mu.Unlock()
+		return fmt.Errorf("no responder seed configured for manual approval (set ManualSeed or AutoAcceptSeed)")
+	}
+	reply, err := n.acceptProposalLocked(p.ID, p.FromBase, p.ProposerSeed, seed, p.ProposeID)
+	if err != nil {
+		n.mu.Unlock()
+		return err
+	}
+	delete(n.proposals, contactID)
+	_ = n.persistLocked()
+	n.mu.Unlock()
+	n.dispatch(p.FromBase, reply)
+	return nil
+}
+
+// RefuseProposal drops a held proposal and tells the proposer, with the
+// same typed "refused" error an immediate refusal would have sent.
+func (n *Node) RefuseProposal(contactID, note string) error {
+	n.mu.Lock()
+	p := n.proposals[contactID]
+	if p == nil {
+		n.mu.Unlock()
+		return fmt.Errorf("no pending proposal %q", contactID)
+	}
+	if note == "" {
+		note = "contact proposal refused by the operator"
+	}
+	reply := n.errorReply(map[string]any{"id": p.ProposeID, "from": p.FromBase}, "refused", note)
+	delete(n.proposals, contactID)
+	_ = n.persistLocked()
+	n.mu.Unlock()
+	n.dispatch(p.FromBase, reply)
+	return nil
+}
+
+// acceptProposalLocked books our seed leg for a proposal and builds the
+// contact.accept reply. Shared by the auto path and ApproveProposal.
+// Caller holds n.mu.
+func (n *Node) acceptProposalLocked(id, fromBase string, proposerSeed, responderSeed int64, proposeEnvID string) (map[string]any, error) {
 	c := &Contact{
 		ID:            id,
 		PeerBase:      fromBase,
@@ -199,20 +281,68 @@ func (n *Node) handleContactPropose(env map[string]any) map[string]any {
 	}
 	// Apply our seed leg: node:<proposer> += responderSeed, from issuance (§6.1).
 	if err := n.seedLedger(c.peerToken(), responderSeed); err != nil {
-		return n.errorReply(env, "internal", err.Error())
+		return nil, err
 	}
 	c.MyReserveOfPeer = responderSeed // our currency, our custody
 	c.PeerReserveOfMe = proposerSeed  // peer currency, mirrored
 	if err := c.applySeed(); err != nil {
-		return n.errorReply(env, "internal", err.Error())
+		return nil, err
 	}
 	c.Active = true
 	n.contacts[id] = c
 	n.contactByBase[fromBase] = c
-	return n.buildSigned("contact.accept", fromBase, envStr(env, "id"), map[string]any{
+	return n.buildSigned("contact.accept", fromBase, proposeEnvID, map[string]any{
 		"contact_id": id,
 		"my_seed":    responderSeed,
-	})
+	}), nil
+}
+
+// handleContactPropose is the responder side. What a proposal gets is the
+// node's ContactPolicy: "refuse" answers a typed refusal at once; "auto"
+// accepts at once with AutoAcceptSeed (subject to AutoAcceptMaxSeed);
+// "manual" holds the proposal for an operator and answers nothing yet —
+// the proposer hears back only when the operator decides.
+func (n *Node) handleContactPropose(env map[string]any) map[string]any {
+	p, ok := payloadOf(env)
+	if !ok {
+		return n.errorReply(env, "malformed", "missing payload")
+	}
+	id := pStr(p, "contact_id")
+	fromBase := envStr(env, "from")
+	proposerSeed, ok := pInt(p, "my_seed")
+	if !ok || proposerSeed <= 0 {
+		return n.errorReply(env, "malformed", "invalid my_seed")
+	}
+	if _, exists := n.contactByBase[fromBase]; exists {
+		return n.errorReply(env, "duplicate-contact", "already have a contact with "+fromBase)
+	}
+	switch n.contactPolicy() {
+	case "refuse":
+		return n.errorReply(env, "refused", "node does not accept contact proposals")
+	case "manual":
+		if _, held := n.proposals[id]; held {
+			return nil // a retry of a proposal already held: still no answer
+		}
+		n.proposals[id] = &Proposal{
+			ID: id, FromBase: fromBase, ProposerSeed: proposerSeed,
+			Note: pStr(p, "note"), ProposeID: envStr(env, "id"),
+			Received: n.clock().Format(time.RFC3339),
+		}
+		return nil // held: the decision (and its envelope) comes later
+	default: // "auto"
+		if max := n.cfg.AutoAcceptMaxSeed; max > 0 && proposerSeed > max {
+			return n.errorReply(env, "seed-too-large", fmt.Sprintf("proposed seed %d exceeds this node's auto-accept cap %d", proposerSeed, max))
+		}
+		responderSeed := n.cfg.AutoAcceptSeed
+		if responderSeed <= 0 {
+			return n.errorReply(env, "refused", "node does not auto-accept contacts")
+		}
+		reply, err := n.acceptProposalLocked(id, fromBase, proposerSeed, responderSeed, envStr(env, "id"))
+		if err != nil {
+			return n.errorReply(env, "internal", err.Error())
+		}
+		return reply
+	}
 }
 
 // handleContactAccept is the proposer side: record the responder seed, apply
@@ -259,6 +389,41 @@ func (n *Node) CloseContact(peerBase, note string) error {
 	if c == nil {
 		n.mu.Unlock()
 		return fmt.Errorf("no contact with %s", peerBase)
+	}
+	c.Closed = true
+	env := n.buildSigned("contact.close", c.PeerBase, "", map[string]any{
+		"contact_id": c.ID,
+		"note":       note,
+	})
+	_ = n.persistLocked()
+	n.mu.Unlock()
+	n.dispatch(peerBase, env)
+	return nil
+}
+
+// UnlinkContact is the operator-facing close. It refuses while an operation
+// is in flight: the transfer handlers gate on Closed, so closing mid-flight
+// would wedge the busy transfer instead of letting it finish — the operator
+// waits for it to settle or expire, then unlinks. Closing does NOT settle
+// the reserves: each side keeps custody of the reserve it holds (§6), the
+// balances stay on both ledgers, and no new operations can start. Returning
+// a reserve afterwards is reserve.adjust business between the two nodes, or
+// RetireReserve when the peer is gone for good.
+func (n *Node) UnlinkContact(peerBase, note string) error {
+	n.mu.Lock()
+	c := n.contactByBase[normBase(peerBase)]
+	if c == nil {
+		n.mu.Unlock()
+		return fmt.Errorf("no contact with %s", peerBase)
+	}
+	if c.Closed {
+		n.mu.Unlock()
+		return fmt.Errorf("contact with %s is already closed", peerBase)
+	}
+	if c.Busy {
+		busy := c.BusyTransfer
+		n.mu.Unlock()
+		return fmt.Errorf("contact with %s has an operation in flight (transfer %s): let it settle or expire before unlinking", peerBase, busy)
 	}
 	c.Closed = true
 	env := n.buildSigned("contact.close", c.PeerBase, "", map[string]any{

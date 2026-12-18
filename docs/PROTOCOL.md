@@ -305,6 +305,15 @@ A contact is opened and maintained with these messages:
 On acceptance, both nodes append their seed entries and the contact's operation
 counter starts at `op_seq = 0`.
 
+Acceptance is a local decision and MAY be delayed: a node whose policy requires
+a human (or any out-of-band) decision holds the proposal and answers nothing
+until it decides — the eventual `contact.accept` or a typed `error` refusal
+(`code: "refused"`) arrives whenever it arrives, referencing the original
+proposal. Proposers MUST NOT treat silence as refusal, and MUST keep the
+offered contact pending until an answer or a local timeout of their own
+choosing. Whether a node auto-accepts, caps the seeds it will match, or holds
+proposals for review is node policy, invisible on the wire.
+
 ### 6.2 Pricing
 
 Let `R_src` = the reserve of the *destination* node held at the source

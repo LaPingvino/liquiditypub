@@ -51,6 +51,26 @@ type Config struct {
 	// an inbound contact.propose. A PoC convenience: real nodes decide per-peer.
 	AutoAcceptSeed int64
 
+	// ContactPolicy decides what an inbound contact.propose gets: "refuse"
+	// (always refused), "auto" (accepted at once with AutoAcceptSeed) or
+	// "manual" (held as a pending proposal until an operator approves or
+	// refuses it — see PendingProposals/ApproveProposal/RefuseProposal).
+	// Empty derives the historical behaviour: "auto" when AutoAcceptSeed > 0,
+	// else "refuse". Acceptance may be delayed under "manual"; the wire is
+	// unchanged — the proposer simply hears nothing until the decision lands
+	// (PROTOCOL §6 note).
+	ContactPolicy string
+
+	// AutoAcceptMaxSeed caps the proposer's seed under "auto": a proposal
+	// offering more than this is refused ("seed-too-large") instead of being
+	// matched blindly. Under "manual" the cap does not apply — the operator
+	// sees the offered size and decides. Zero means no cap.
+	AutoAcceptMaxSeed int64
+
+	// ManualSeed is the responder seed applied when an operator approves a
+	// held proposal. Zero falls back to AutoAcceptSeed.
+	ManualSeed int64
+
 	Members []MemberConfig
 
 	// AdminToken gates the out-of-protocol /admin API. When non-empty, mutating
