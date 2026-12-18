@@ -164,15 +164,16 @@ func adminAPI(h *Host, root *lpnode.Node, db *datastore.Client, token string) ht
 	// peer group when the peer is a group on this host.
 	contactJSON := func(cv lpnode.ContactView) map[string]any {
 		out := map[string]any{
-			"peer_base":          cv.PeerBase,
-			"contact_id":         cv.ID,
-			"active":             cv.Active,
-			"closed":             cv.Closed,
-			"busy":               cv.Busy,
-			"diverged":           cv.Diverged,
-			"op_seq":             cv.OpSeq,
-			"my_reserve_of_peer": cv.MyReserveOfPeer,
-			"peer_reserve_of_me": cv.PeerReserveOfMe,
+			"peer_base":           cv.PeerBase,
+			"contact_id":          cv.ID,
+			"active":              cv.Active,
+			"closed":              cv.Closed,
+			"closing_with_return": cv.ClosingWithReturn,
+			"busy":                cv.Busy,
+			"diverged":            cv.Diverged,
+			"op_seq":              cv.OpSeq,
+			"my_reserve_of_peer":  cv.MyReserveOfPeer,
+			"peer_reserve_of_me":  cv.PeerReserveOfMe,
 		}
 		if strings.HasPrefix(cv.PeerBase, h.origin+"/lp/g/") {
 			gid := strings.TrimPrefix(cv.PeerBase, h.origin+"/lp/g/")
@@ -348,6 +349,37 @@ func adminAPI(h *Host, root *lpnode.Node, db *datastore.Client, token string) ht
 		}
 		return map[string]bool{"ok": true}, nil
 	}))
+	// POST {gid?, peer_base}: unlink WITH reserve return — the consent
+	// unlink (§6.4) as one operation: both reserves drain back to their
+	// treasuries, then the contact closes. A peer group on this host is
+	// driven by the Host, which carries the consent to both sides at
+	// once (like Link); any other peer is the node's own flow — its
+	// operator's approval of our drain is what makes the return mutual,
+	// so for an external peer this call starts the closing and the
+	// contact shows closing_with_return until it completes (or the
+	// plain unlink finishes it as the escape hatch).
+	mux.HandleFunc("POST /lp/admin/unlink-return", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Gid      string `json:"gid"`
+			PeerBase string `json:"peer_base"`
+		}
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		if in.Gid != "" && strings.HasPrefix(in.PeerBase, h.origin+"/lp/g/") {
+			if other := strings.TrimPrefix(in.PeerBase, h.origin+"/lp/g/"); h.Group(other) != nil {
+				return map[string]bool{"ok": true}, h.UnlinkWithReturn(in.Gid, other)
+			}
+		}
+		n, err := nodeFor(in.Gid)
+		if err != nil {
+			return nil, err
+		}
+		if err := n.UnlinkWithReturn(in.PeerBase, "unlinked with reserve return by the operator"); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+	}))
 	// POST {gid?, peer_base, seed}: open a contact to any node, internal or
 	// external — the operator surface OpenContact never had on this host.
 	mux.HandleFunc("POST /lp/admin/contact/open", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -369,7 +401,11 @@ func adminAPI(h *Host, root *lpnode.Node, db *datastore.Client, token string) ht
 		}
 		return map[string]string{"contact_id": id}, nil
 	}))
-	// GET ?gid=: contact proposals held for a decision (policy "manual").
+	// GET ?gid=: everything held for a decision (policies "manual"), one
+	// list, told apart by kind: "contact" proposals (a new contact asking
+	// to open) and "adjust" holds (a peer's reserve withdrawal asking to
+	// be mirrored — the delta is in the PEER's currency, negative because
+	// a withdrawal is the only adjust ever held).
 	mux.HandleFunc("GET /lp/admin/proposals", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		n, err := nodeFor(r.FormValue("gid"))
 		if err != nil {
@@ -378,18 +414,28 @@ func adminAPI(h *Host, root *lpnode.Node, db *datastore.Client, token string) ht
 		out := []map[string]any{}
 		for _, p := range n.PendingProposals() {
 			out = append(out, map[string]any{
+				"kind":       "contact",
 				"contact_id": p.ID, "from_base": p.FromBase, "proposer_seed": p.ProposerSeed,
 				"note": p.Note, "received": p.Received,
 			})
 		}
+		for _, adj := range n.PendingAdjusts() {
+			out = append(out, map[string]any{
+				"kind":      "adjust",
+				"adjust_id": adj.ID, "contact_id": adj.ContactID, "from_base": adj.FromBase,
+				"delta": adj.Delta, "memo": adj.Memo, "received": adj.Received,
+			})
+		}
 		return out, nil
 	}))
-	// POST {gid?, contact_id}: approve a held proposal (the node's
-	// configured manual seed is our side of the pool).
+	// POST {gid?, contact_id} or {gid?, adjust_id}: approve a held
+	// proposal (the node's configured manual seed is our side of the
+	// pool) or a held adjust (it is mirrored, exactly as proposed).
 	mux.HandleFunc("POST /lp/admin/proposals/approve", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
 			Gid       string `json:"gid"`
 			ContactID string `json:"contact_id"`
+			AdjustID  string `json:"adjust_id"`
 		}
 		if err := body(r, &in); err != nil {
 			return nil, err
@@ -398,13 +444,18 @@ func adminAPI(h *Host, root *lpnode.Node, db *datastore.Client, token string) ht
 		if err != nil {
 			return nil, err
 		}
+		if in.AdjustID != "" {
+			return map[string]bool{"ok": true}, n.ApproveAdjust(in.AdjustID)
+		}
 		return map[string]bool{"ok": true}, n.ApproveProposal(in.ContactID)
 	}))
-	// POST {gid?, contact_id, note?}: refuse a held proposal.
+	// POST {gid?, contact_id|adjust_id, note?}: refuse a held proposal
+	// or a held adjust.
 	mux.HandleFunc("POST /lp/admin/proposals/refuse", auth(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
 			Gid       string `json:"gid"`
 			ContactID string `json:"contact_id"`
+			AdjustID  string `json:"adjust_id"`
 			Note      string `json:"note"`
 		}
 		if err := body(r, &in); err != nil {
@@ -413,6 +464,9 @@ func adminAPI(h *Host, root *lpnode.Node, db *datastore.Client, token string) ht
 		n, err := nodeFor(in.Gid)
 		if err != nil {
 			return nil, err
+		}
+		if in.AdjustID != "" {
+			return map[string]bool{"ok": true}, n.RefuseAdjust(in.AdjustID, in.Note)
 		}
 		return map[string]bool{"ok": true}, n.RefuseProposal(in.ContactID, in.Note)
 	}))

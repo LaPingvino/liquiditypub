@@ -158,6 +158,55 @@ func (h *Host) Link(a, b string, seed int64) error {
 	}
 }
 
+// UnlinkWithReturn closes the contact between two groups WITH both
+// reserves returned (the node's consent unlink, PROTOCOL §6.4): each
+// group's treasury gets its current reserve back, then the contact
+// freezes. Both groups run a manual adjust policy, but a Kafumu
+// unlink-return is, like a Kafumu link, something the humans asked for —
+// the ask IS the consent — so while the closing runs, this host approves
+// any held adjust the closing itself produced on either side. (The
+// node's own pre-approvals normally carry the flow; this loop is the
+// fallback for an adjust that landed before its close did. Adjusts that
+// were already held BEFORE the call are not the closing's and are left
+// for the humans.)
+func (h *Host) UnlinkWithReturn(a, b string) error {
+	na, nb := h.Group(a), h.Group(b)
+	if na == nil || nb == nil {
+		return fmt.Errorf("unlink %s-%s: both groups must be open", a, b)
+	}
+	preHeld := map[string]bool{}
+	for _, n := range []*lpnode.Node{na, nb} {
+		for _, adj := range n.PendingAdjusts() {
+			preHeld[adj.ID] = true
+		}
+	}
+	if err := na.UnlinkWithReturn(h.Base(b), "unlinked with reserve return on Kafumu"); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		va, _ := na.ContactByPeer(h.Base(b))
+		vb, _ := nb.ContactByPeer(h.Base(a))
+		if va.Closed && vb.Closed {
+			return nil
+		}
+		for _, n := range []*lpnode.Node{na, nb} {
+			for _, adj := range n.PendingAdjusts() {
+				if preHeld[adj.ID] {
+					continue
+				}
+				if adj.FromBase == h.Base(a) || adj.FromBase == h.Base(b) {
+					_ = n.ApproveAdjust(adj.ID)
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("unlink %s-%s: the reserve return did not complete", a, b)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // RunUDDue issues the due dividend periods in every open group.
 func (h *Host) RunUDDue() (int, error) {
 	h.mu.RLock()

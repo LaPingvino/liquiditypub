@@ -15,3 +15,6 @@ env_variables:
   # operator's decision (admin API); approval seeds 100 K$.
   LP_CONTACT_POLICY: "manual"
   LP_MANUAL_SEED: "100000000"
+  # The root node's adjust policy: inbound reserve withdrawals wait
+  # for the operator's decision too (admin API proposals surface).
+  LP_ADJUST_POLICY: "manual"

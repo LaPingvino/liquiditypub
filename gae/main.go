@@ -15,6 +15,8 @@
 //	LP_AUTO_ACCEPT_SEED    root responder seed under "auto" (micro-units)
 //	LP_AUTO_ACCEPT_MAX_SEED  cap on a proposer's seed under "auto"
 //	LP_MANUAL_SEED         root responder seed when approving by hand
+//	LP_ADJUST_POLICY       root adjust policy: auto | manual (manual holds
+//	                       inbound reserve withdrawals for the operator)
 //	PORT         set by App Engine
 package main
 
@@ -79,6 +81,7 @@ func main() {
 		AutoAcceptSeed:    envInt("LP_AUTO_ACCEPT_SEED", 0),
 		AutoAcceptMaxSeed: envInt("LP_AUTO_ACCEPT_MAX_SEED", 0),
 		ManualSeed:        envInt("LP_MANUAL_SEED", 0),
+		AdjustPolicy:      env("LP_ADJUST_POLICY", ""),
 	}
 	// Kafumu's groups (VISION §4): each its own K$ node on this host.
 	groupCfg := func(gid, name string) lpnode.Config {
@@ -91,6 +94,12 @@ func main() {
 		// by the ask itself — see Host.Link.
 		c.ContactPolicy = "manual"
 		c.ManualSeed = 100 * 1_000_000
+		// Same for reserve withdrawals from outside: held for a human.
+		// Internal adjusts are another group's business on this same
+		// host, and the flows that produce them (Host.Link, the combined
+		// unlink-with-return) carry the members' consent with them — a
+		// closing's own drains are pre-approved by the node itself.
+		c.AdjustPolicy = "manual"
 		return c
 	}
 	ctx := context.Background()

@@ -54,3 +54,21 @@ flight; closing settles nothing — each side keeps its reserve),
 `GET /lp/admin/proposals?gid=`, `POST /lp/admin/proposals/approve {gid?,contact_id}`,
 `POST /lp/admin/proposals/refuse {gid?,contact_id,note?}`, and
 `GET /lp/admin/export?gid=` (the node's full snapshot — its exit insurance).
+
+**Consent unlink + adjust policy** (2026-12-18): the plain unlink above has a
+settling sibling — `POST /lp/admin/unlink-return {gid?,peer_base}` runs the
+node's `UnlinkWithReturn` (PROTOCOL §6.4): both reserves drain back to their
+treasuries, then the contact closes, as one operation. For a peer group on
+this host the Host drives it (the members' ask is the consent on both sides,
+like Link); for an external peer the call starts the closing and the contact
+shows `closing_with_return` in `GET /lp/admin/contacts` until the other
+side's drain lands — their operator's approval of it is what makes the
+return mutual, and the plain unlink stays available as the escape hatch.
+Adjust policy: groups hold inbound reserve *withdrawals* from outside for a
+human (`LP_ADJUST_POLICY` does the same for the root; live root: `manual`).
+Held adjusts share the proposals surface: `GET /lp/admin/proposals` returns
+them with `kind: "adjust"` (contact proposals are `kind: "contact"`), and the
+approve/refuse endpoints take `{gid?,adjust_id}` instead of `contact_id`.
+Internal adjusts are not held in practice: the flows that produce them
+(links, the combined unlink) carry the consent with them, and a closing's
+own drains are pre-approved by the node itself.
