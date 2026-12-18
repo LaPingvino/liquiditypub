@@ -1,12 +1,11 @@
 // LiquidityPub Pages — live panel + pool simulator.
 // Live panel: reads the *public, signed* documents of the running CoffeeBucks
 // node on Kafumu (identity + checkpoint). No tracking, no cookies; if the
-// fetch fails (e.g. CORS not yet enabled on the lp service) the panel says so
+// fetch fails the panel says so
 // and the rest of the page stands on its own.
 (function () {
   "use strict";
   var BASE = "https://kafumu.com";
-  function micro(v) { return (v / 1000000).toLocaleString(undefined, { maximumFractionDigits: 2 }); }
   function set(id, txt) { var e = document.getElementById(id); if (e) e.textContent = txt; }
   function fail(msg) { set("lp-live-status", msg); }
 
@@ -17,13 +16,14 @@
     ]).then(function (docs) {
       var id = docs[0], cp = docs[1];
       set("lp-live-status", "Live from " + BASE + " — signed checkpoint of " + cp.created);
+      set("lp-live-node", id.node.name + " (" + id.node.base + ")");
+      set("lp-live-protocol", "LiquidityPub " + (id.lp || id.liquiditypub || "?"));
       set("lp-live-currency", id.currency.name + " (" + id.currency.symbol + ")");
-      set("lp-live-members", String(id.stats.active_members));
-      set("lp-live-supply", micro(id.stats.money_supply) + " " + id.currency.symbol);
-      set("lp-live-ud", micro(id.issuance.current_ud) + " " + id.currency.symbol + " per " + id.issuance.ud_period);
+      set("lp-live-capabilities", (id.capabilities || []).join(", ") || "—");
+      set("lp-live-peers", String((id.peers || []).length));
       set("lp-live-contacts", String((cp.contacts || []).length));
     }).catch(function () {
-      fail("Live data could not be loaded from kafumu.com in this browser (the node is up; its public documents do not yet send CORS headers). You can read them directly: /.well-known/liquiditypub and /lp/checkpoint.json on kafumu.com.");
+      fail("Live data could not be loaded from kafumu.com in this browser. You can read the public documents directly: /.well-known/liquiditypub and /lp/checkpoint.json on kafumu.com.");
     });
   }
 

@@ -95,16 +95,22 @@ pool seeded at dividend parity. Its identity document is public at
 ## See it live
 
 This is not a mockup: the panel below reads the public, signed identity
-document and checkpoint of the CoffeeBucks node running on Kafumu, in your
-browser, as you read this.
+document and checkpoint of Kafumu's clearing-house host, in your browser, as
+you read this. The host itself has no members by design — every Kafumu group
+is its own CoffeeBucks node at its own directory address
+(`kafumu.com/lp/g/<group>`), with its own key, ledger and dividend, and
+groups are not listed here: a community's money is its own business until it
+chooses to open a contact. What the panel proves is the part that is public
+on purpose: a live node, speaking this protocol, signing its checkpoints.
 
 <div id="lp-live">
   <p><em id="lp-live-status">Loading live data from kafumu.com…</em></p>
   <ul>
-    <li>Currency: <strong id="lp-live-currency">—</strong></li>
-    <li>Active members: <strong id="lp-live-members">—</strong></li>
-    <li>Money supply: <strong id="lp-live-supply">—</strong></li>
-    <li>Current dividend: <strong id="lp-live-ud">—</strong></li>
+    <li>Node: <strong id="lp-live-node">—</strong></li>
+    <li>Protocol: <strong id="lp-live-protocol">—</strong></li>
+    <li>Currency family: <strong id="lp-live-currency">—</strong></li>
+    <li>Capabilities: <strong id="lp-live-capabilities">—</strong></li>
+    <li>Peers: <strong id="lp-live-peers">—</strong></li>
     <li>Open contacts: <strong id="lp-live-contacts">—</strong></li>
   </ul>
 </div>
